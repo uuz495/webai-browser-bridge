@@ -10,6 +10,13 @@ $ErrorActionPreference = "Stop"
 $ExtensionId = "oglpfnmmebpfejpldjfjnkhhiebjcdfi"
 $NativeHostName = "com.webai.dispatch"
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$DefaultStateRoot = Join-Path $HOME ".webai-dispatch"
+$ResolvedStateRoot = [System.IO.Path]::GetFullPath($StateRoot)
+$ResolvedDefaultStateRoot = [System.IO.Path]::GetFullPath($DefaultStateRoot)
+if (-not $SkipNativeRegistration -and -not $ResolvedStateRoot.Equals($ResolvedDefaultStateRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "A custom -StateRoot requires -SkipNativeRegistration. Chrome launches the Native Messaging host independently and cannot inherit the installer's temporary bridge-directory environment."
+}
+$StateRoot = $ResolvedStateRoot
 $BinDir = Join-Path $InstallRoot "bin"
 $RunnerDir = Join-Path $StateRoot "bin\runner"
 $ConfigPath = Join-Path $StateRoot "config.toml"
