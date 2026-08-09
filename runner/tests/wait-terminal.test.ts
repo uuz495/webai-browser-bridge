@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { terminalSnapshot, waitForTerminal } from "../src/wait-terminal.ts";
 
@@ -63,6 +63,27 @@ test("successful helper summary waits for reply and then wakes on the reply even
     assert.equal(result.status, "done");
   } finally {
     await rm(outDir, { recursive: true, force: true });
+  }
+});
+
+
+test("Windows terminal watcher canonicalizes a junction before fs.watch", { skip: process.platform !== "win32" }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "webai-terminal-watch-junction-"));
+  const target = join(root, "target");
+  const alias = join(root, "alias");
+  try {
+    await mkdir(target);
+    await symlink(target, alias, "junction");
+    const waiting = waitForTerminal(alias, { watchdogMs: 60_000 });
+    await delay(50);
+    await writeFile(join(target, "reply.md"), "complete\n", "utf8");
+    await writeJsonAtomic(join(target, "status.json"), { status: "done" });
+    const result = await withTimeout(waiting, 2_000);
+    assert.equal(result.source, "runner-status");
+    assert.equal(result.status, "done");
+    assert.equal(result.out_dir, resolve(alias));
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 

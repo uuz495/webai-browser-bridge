@@ -60,6 +60,14 @@ export async function waitForTerminal(
   const absoluteOutDir = resolve(outDir);
   const watchdogMs = positiveFinite(options.watchdogMs, DEFAULT_WATCHDOG_MS);
   await mkdir(absoluteOutDir, { recursive: true });
+  // On Windows, libuv expands event paths to their long form before deriving a relative
+  // filename. GitHub-hosted and enterprise runners may expose TEMP through an 8.3 path
+  // or directory junction; watching that alias can make libuv compare a long event path
+  // against the non-canonical directory string and abort in native code. Canonicalize only
+  // the watcher target; keep absoluteOutDir as the task-visible identity/result path.
+  const watchOutDir = process.platform === "win32"
+    ? realpathSync.native(absoluteOutDir)
+    : absoluteOutDir;
 
   return await new Promise<TerminalSnapshot>((resolveWait, rejectWait) => {
     let watcher: FSWatcher | undefined;
@@ -119,7 +127,7 @@ export async function waitForTerminal(
     options.signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
-      watcher = watch(absoluteOutDir, { persistent: true }, () => requestScan());
+      watcher = watch(watchOutDir, { persistent: true }, () => requestScan());
       watcher.on("error", () => {
         watcher?.close();
         watcher = undefined;
