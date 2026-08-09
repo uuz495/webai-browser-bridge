@@ -141,6 +141,54 @@ const autoBridgeResultBox = document.querySelector("#auto-bridge-result");
 const profileDirectoryInput = document.querySelector("#profile-directory");
 const enrollWorkerButton = document.querySelector("#enroll-worker");
 const workerResultBox = document.querySelector("#worker-result");
+const privacyConsentInput = document.querySelector("#privacy-consent");
+const saveConsentButton = document.querySelector("#save-consent");
+const revokeConsentButton = document.querySelector("#revoke-consent");
+const privacyResultBox = document.querySelector("#privacy-result");
+const privacyGatedButtons = [runButton, askMathButton, enableBridgeButton, enrollWorkerButton];
+
+function applyPrivacyGate(granted) {
+  for (const button of privacyGatedButtons) button.disabled = !granted;
+  privacyConsentInput.checked = Boolean(granted);
+}
+
+async function refreshPrivacyConsent() {
+  const response = await chrome.runtime.sendMessage({ type: "privacy-consent-status" });
+  const granted = response?.ok === true && response?.result?.granted === true;
+  applyPrivacyGate(granted);
+  privacyResultBox.textContent = granted
+    ? `Consent active (version ${response.result.acceptedVersion}).`
+    : "Consent required before ChatGPT task data can be accessed.";
+  return granted;
+}
+
+saveConsentButton.addEventListener("click", async () => {
+  if (!privacyConsentInput.checked) {
+    privacyResultBox.textContent = "Check the consent box before saving.";
+    applyPrivacyGate(false);
+    return;
+  }
+  saveConsentButton.disabled = true;
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "set-privacy-consent", accepted: true });
+    privacyResultBox.textContent = JSON.stringify(response, null, 2);
+    applyPrivacyGate(response?.ok === true && response?.result?.granted === true);
+  } finally {
+    saveConsentButton.disabled = false;
+  }
+});
+
+revokeConsentButton.addEventListener("click", async () => {
+  revokeConsentButton.disabled = true;
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "set-privacy-consent", accepted: false });
+    privacyResultBox.textContent = JSON.stringify(response, null, 2);
+    applyPrivacyGate(false);
+    await refreshBridgeState();
+  } finally {
+    revokeConsentButton.disabled = false;
+  }
+});
 
 async function refreshWorkerIdentity() {
   const response = await chrome.runtime.sendMessage({ type: "get-bridge-worker-identity" });
@@ -275,6 +323,10 @@ setBridgeConcurrencyButton.addEventListener("click", async () => {
   }
 });
 
+refreshPrivacyConsent().catch((error) => {
+  applyPrivacyGate(false);
+  privacyResultBox.textContent = JSON.stringify({ ok: false, error: String(error) }, null, 2);
+});
 refreshBridgeState().catch((error) => {
   autoBridgeResultBox.textContent = JSON.stringify({ ok: false, error: String(error) }, null, 2);
 });

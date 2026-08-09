@@ -45,7 +45,7 @@ Then:
 The public manifest carries a stable key; the unpacked extension ID is:
 
 ```text
-oglpfnmmebpfejpldjfjnkhhiebjcdfi
+oglpfnmmebpfejpldjfjnkhhiebjcdfi (GitHub/unpacked development ID)
 ```
 
 The registered Native Messaging host is `com.webai.dispatch` and allows only that extension origin.

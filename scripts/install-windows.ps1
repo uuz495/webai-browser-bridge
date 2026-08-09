@@ -8,9 +8,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$ExtensionId = "oglpfnmmebpfejpldjfjnkhhiebjcdfi"
+$DevExtensionId = "oglpfnmmebpfejpldjfjnkhhiebjcdfi"
 $NativeHostName = "com.webai.dispatch"
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$StoreExtensionIdPath = Join-Path $Repo "chrome-store\store-extension-id.txt"
+$ExtensionIds = @($DevExtensionId)
+if (Test-Path -LiteralPath $StoreExtensionIdPath -PathType Leaf) {
+    $StoreExtensionId = (Get-Content -LiteralPath $StoreExtensionIdPath -Raw).Trim()
+    if ($StoreExtensionId -notmatch '^[a-p]{32}$') { throw "Invalid Chrome Web Store extension ID in $StoreExtensionIdPath" }
+    if ($StoreExtensionId -ne $DevExtensionId) { $ExtensionIds += $StoreExtensionId }
+}
 $DefaultStateRoot = Join-Path $HOME ".webai-dispatch"
 $ResolvedStateRoot = [System.IO.Path]::GetFullPath($StateRoot)
 $ResolvedDefaultStateRoot = [System.IO.Path]::GetFullPath($DefaultStateRoot)
@@ -169,7 +176,7 @@ $manifest = [ordered]@{
     description = "Native task bridge for WebAI Browser Bridge"
     path = $nativeHost
     type = "stdio"
-    allowed_origins = @("chrome-extension://$ExtensionId/")
+    allowed_origins = @($ExtensionIds | ForEach-Object { "chrome-extension://$_/" })
 }
 [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
 if (-not $SkipNativeRegistration) {
@@ -210,7 +217,13 @@ exit $LASTEXITCODE
 $helper = $helper.Replace('__CONFIG_PATH__', $configLiteral).Replace('__BRIDGE_PATH__', $bridgeLiteral)
 [System.IO.File]::WriteAllText((Join-Path $BinDir "webai-command.ps1"), $helper, (New-Object System.Text.UTF8Encoding($true)))
 foreach ($command in @("webai","webai-ask","webai-research","webai-implement","webai-inspect")) {
-    $shim = "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0webai-command.ps1`" $command %*`r`nexit /b %ERRORLEVEL%`r`n"
+    $shim = "@echo off
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0webai-command.ps1`" $command %*
+
+exit /b %ERRORLEVEL%
+
+"
     [System.IO.File]::WriteAllText((Join-Path $BinDir "$command.cmd"), $shim, [System.Text.Encoding]::ASCII)
 }
 if (-not $SkipPathUpdate) { Add-UserPath $BinDir }
@@ -219,8 +232,15 @@ Write-Host "Installed WebAI production-parity CLI."
 Write-Host "CLI: $BinDir\webai.cmd"
 Write-Host "Config: $ConfigPath"
 Write-Host "Extension: $(Join-Path $Repo 'browser-extension')"
-Write-Host "Extension ID: $ExtensionId"
+Write-Host "Development extension ID: $DevExtensionId"
+
+if ($StoreExtensionId) { Write-Host "Chrome Web Store extension ID: $StoreExtensionId" }
 if ($SkipNativeRegistration) { Write-Host "Native Messaging registration was skipped by request." }
 if ($SkipPathUpdate) { Write-Host "User PATH modification was skipped by request." }
-Write-Host "Next: chrome://extensions -> Developer mode -> Load unpacked -> browser-extension"
-Write-Host "Then open the extension popup, enroll this Chrome profile, enable the automatic bridge, and run scripts\doctor-windows.ps1."
+if ($StoreExtensionId) {
+    Write-Host "Next: install the reviewed Chrome Web Store item (ID: $StoreExtensionId)."
+    Write-Host "For development only, Load unpacked still uses ID: $DevExtensionId."
+} else {
+    Write-Host "Next: chrome://extensions -> Developer mode -> Load unpacked -> browser-extension"
+}
+Write-Host "Then open the extension popup, review the local-data disclosure, grant consent, enroll this Chrome profile, enable the automatic bridge, and run scripts\doctor-windows.ps1."

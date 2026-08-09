@@ -2,6 +2,8 @@ importScripts("bridge-pool.js", "model-picker-policy.js", "mini-route-circuit.js
 
 const CHATGPT_URL_PATTERN = /^https:\/\/chatgpt\.com\//i;
 const NATIVE_HOST_NAME = "com.webai.dispatch";
+const PRIVACY_CONSENT_VERSION = 1;
+const PRIVACY_CONSENT_STORAGE_KEY = "privacyConsentVersion";
 const MIN_STRICT_PRO_ACTIVITY_SECONDS = 10;
 const MIN_TRUSTED_THINKING_SECONDS = 10;
 const MIN_INVESTIGATE_ANSWER_CHARACTERS = 160;
@@ -20,6 +22,48 @@ const CHATGPT_SURFACE_LOCATORS = WebAiSurfaceAdapter.LOCATORS;
 const DISMISSIBLE_UI_SEND_RETRY_LIMIT = 3;
 const AUTHORIZED_PRO_MATH_PROMPT = "请使用当前 Pro 模型，完整解答下面这道高考数学压轴风格题。要求只使用高中数学范围内的方法（可用导数，不使用泰勒展开或洛必达法则），写出严谨证明：已知 x≥1。（1）证明 ln x≥2(x-1)/(x+1)；（2）求最大的实数 m，使得对任意 x≥1，恒有 ln x≥2(x-1)/(x+1)+m((x-1)/(x+1))^3。";
 const readOnlyInspectionTabReservations = new Set();
+
+async function privacyConsentStatus() {
+  const stored = await chrome.storage.local.get([
+    PRIVACY_CONSENT_STORAGE_KEY,
+    "privacyConsentAcceptedAtMs"
+  ]);
+  const version = Math.max(0, Math.trunc(Number(stored[PRIVACY_CONSENT_STORAGE_KEY]) || 0));
+  return {
+    requiredVersion: PRIVACY_CONSENT_VERSION,
+    acceptedVersion: version,
+    granted: version >= PRIVACY_CONSENT_VERSION,
+    acceptedAtMs: Number(stored.privacyConsentAcceptedAtMs || 0) || 0
+  };
+}
+
+async function requirePrivacyConsent() {
+  const status = await privacyConsentStatus();
+  if (!status.granted) {
+    throw new BridgeExecutionError(
+      "privacy-consent-required",
+      "WebAI local data handling consent is required before this operation can access ChatGPT task data.",
+      false
+    );
+  }
+  return status;
+}
+
+async function setPrivacyConsent(accepted) {
+  if (accepted === true) {
+    await chrome.storage.local.set({
+      [PRIVACY_CONSENT_STORAGE_KEY]: PRIVACY_CONSENT_VERSION,
+      privacyConsentAcceptedAtMs: Date.now()
+    });
+    return privacyConsentStatus();
+  }
+  await setAutomaticBridge(false);
+  await chrome.storage.local.set({
+    [PRIVACY_CONSENT_STORAGE_KEY]: 0,
+    privacyConsentAcceptedAtMs: 0
+  });
+  return privacyConsentStatus();
+}
 
 async function assertSurfaceCanary(probe) {
   const key = "chatgptSurfaceCanary";
@@ -8190,6 +8234,7 @@ async function automaticBridgeTick() {
 }
 
 async function setAutomaticBridge(enabled) {
+  if (enabled === true) await requirePrivacyConsent();
   automaticBridgeEnabled = Boolean(enabled);
   await chrome.storage.local.set({ automaticBridgeEnabled });
   const pool = ensureBridgePool();
@@ -8238,7 +8283,11 @@ async function automaticBridgeStatus() {
       : miniRouteCircuit.probeTaskId && now < miniRouteCircuit.probeLeaseUntilMs
         ? "half-open-probe"
         : "half-open-ready";
+  const consent = await privacyConsentStatus();
   return {
+    privacyConsentGranted: consent.granted,
+    privacyConsentVersion: consent.acceptedVersion,
+    privacyConsentRequiredVersion: consent.requiredVersion,
     enabled: automaticBridgeEnabled,
     connected: Boolean(nativeBridgePort),
     busy: poolState.busy,
@@ -8268,7 +8317,8 @@ async function restoreAutomaticBridge() {
   const stored = await chrome.storage.local.get([
     "automaticBridgeEnabled",
     "automaticBridgeMaxConcurrency",
-    "bridgeProfileDirectory"
+    "bridgeProfileDirectory",
+    PRIVACY_CONSENT_STORAGE_KEY
   ]);
   automaticBridgeMaxConcurrency = WebAiBridgePool.normalizeBridgeConcurrency(
     stored.automaticBridgeMaxConcurrency
@@ -8278,9 +8328,16 @@ async function restoreAutomaticBridge() {
   // an enabled bridge bit. Non-Default workers may restore only their explicit
   // opt-in; the native routing policy provides the second fail-closed layer.
   const storedProfile = String(stored.bridgeProfileDirectory || "").trim();
-  automaticBridgeEnabled = storedProfile.toLowerCase() !== "default"
+  const consentGranted = Number(stored[PRIVACY_CONSENT_STORAGE_KEY] || 0) >= PRIVACY_CONSENT_VERSION;
+  automaticBridgeEnabled = consentGranted
+    && storedProfile.toLowerCase() !== "default"
     && stored.automaticBridgeEnabled === true;
-  if (automaticBridgeEnabled) await setAutomaticBridge(true);
+  if (automaticBridgeEnabled) {
+    await setAutomaticBridge(true);
+  } else {
+    ensureBridgePool().setEnabled(false);
+    await chrome.alarms.clear(AUTOMATIC_BRIDGE_ALARM);
+  }
 }
 
 chrome.runtime.onStartup.addListener(() => restoreAutomaticBridge().catch(() => undefined));
@@ -8294,24 +8351,28 @@ restoreAutomaticBridge().catch(() => undefined);
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const operation = message?.type === "inspect-chatgpt-read-only"
-    ? inspectChatGptTab
+    ? async () => { await requirePrivacyConsent(); return inspectChatGptTab(); }
     : message?.type === "ping-native-host"
       ? pingNativeHost
       : message?.type === "check-daemon-health"
         ? checkDaemonHealth
         : message?.type === "submit-authorized-pro-math-test"
-          ? submitAuthorizedProMathTest
-          : message?.type === "set-automatic-bridge"
-            ? () => setAutomaticBridge(message.enabled)
-            : message?.type === "set-automatic-bridge-concurrency"
-              ? () => setAutomaticBridgeConcurrency(message.maxConcurrency)
-            : message?.type === "get-bridge-worker-identity"
-              ? getBridgeWorkerIdentity
-            : message?.type === "enroll-bridge-worker"
-              ? () => enrollBridgeWorker(message.profileDirectory)
-            : message?.type === "automatic-bridge-status"
-              ? async () => automaticBridgeStatus()
-      : undefined;
+          ? async () => { await requirePrivacyConsent(); return submitAuthorizedProMathTest(); }
+          : message?.type === "set-privacy-consent"
+            ? () => setPrivacyConsent(message.accepted === true)
+            : message?.type === "privacy-consent-status"
+              ? privacyConsentStatus
+              : message?.type === "set-automatic-bridge"
+                ? () => setAutomaticBridge(message.enabled)
+                : message?.type === "set-automatic-bridge-concurrency"
+                  ? () => setAutomaticBridgeConcurrency(message.maxConcurrency)
+                  : message?.type === "get-bridge-worker-identity"
+                    ? getBridgeWorkerIdentity
+                    : message?.type === "enroll-bridge-worker"
+                      ? async () => { await requirePrivacyConsent(); return enrollBridgeWorker(message.profileDirectory); }
+                      : message?.type === "automatic-bridge-status"
+                        ? async () => automaticBridgeStatus()
+                        : undefined;
   if (!operation) return false;
   operation()
     .then((result) => sendResponse({ ok: true, result }))

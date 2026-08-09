@@ -2256,8 +2256,8 @@ test("project-library metadata links are rewritten to authenticated file downloa
 test("native GPT artifact clicks are redirected before task-bound background download", async () => {
   const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
   const manifest = JSON.parse(await readFile(new URL("./manifest.json", import.meta.url), "utf8"));
-  assert.ok(manifest.permissions.includes("declarativeNetRequest"));
-  assert.ok(manifest.permissions.includes("declarativeNetRequestFeedback"));
+  assert.ok(!manifest.permissions.includes("declarativeNetRequest"));
+  assert.ok(!manifest.permissions.includes("declarativeNetRequestFeedback"));
   assert.ok(manifest.permissions.includes("webRequest"));
   assert.match(source, /nativeCaptureRequired: true/);
   assert.doesNotMatch(source, /exact\.click\(\);\s*return \{ found: true, previewOpened/);

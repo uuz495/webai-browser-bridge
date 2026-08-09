@@ -1,13 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "WebAI Tab Bridge",
-  "version": "0.11.185",
-  "description": "Bounded concurrent WebAI task bridge for an authenticated ChatGPT Chrome profile.",
+  "name": "WebAI Browser Bridge",
+  "version": "0.11.186",
+  "description": "Connects the local WebAI CLI to your signed-in ChatGPT tab for task-bound prompts, recovery, and artifacts.",
   "permissions": [
     "debugger",
     "alarms",
-    "declarativeNetRequest",
-    "declarativeNetRequestFeedback",
     "nativeMessaging",
     "storage",
     "tabs",
@@ -22,7 +20,18 @@
   },
   "action": {
     "default_title": "WebAI Tab Bridge",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
   },
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoG+rgPhF8IaccDcoMqUD30hGMF3uBfgVO3kDQ2nNoIjPmT2WPtQ8PHV32KGmLZ0TtqzxBuMPv9f+nLldx5/9fjzCAFV2Sj15LolVeF8/jD08523KMj1fQnb787LL1BKBkkZGroWakVHxXSJ8z+VIF5ebPzmtuHqaFPQrqoy3F9G9sr7qXLZ8D61f6hLR/Ng0P2QpJ/WkGOXfVNuSljAcj6Fmo6QwuMk2khwC8zgQtj8Gi6DeUFrTfVwjIwOhNSVcduXiP19nF1JAcDcV4zL7mYqWOQPfNRmkWyhahQk1VdNSG9cA8BiHNtbwfAb2KpifErKrTdddWxrXAu3NhGxcCwIDAQAB"
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoG+rgPhF8IaccDcoMqUD30hGMF3uBfgVO3kDQ2nNoIjPmT2WPtQ8PHV32KGmLZ0TtqzxBuMPv9f+nLldx5/9fjzCAFV2Sj15LolVeF8/jD08523KMj1fQnb787LL1BKBkkZGroWakVHxXSJ8z+VIF5ebPzmtuHqaFPQrqoy3F9G9sr7qXLZ8D61f6hLR/Ng0P2QpJ/WkGOXfVNuSljAcj6Fmo6QwuMk2khwC8zgQtj8Gi6DeUFrTfVwjIwOhNSVcduXiP19nF1JAcDcV4zL7mYqWOQPfNRmkWyhahQk1VdNSG9cA8BiHNtbwfAb2KpifErKrTdddWxrXAu3NhGxcCwIDAQAB",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
 }

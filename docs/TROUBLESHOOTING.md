@@ -6,7 +6,7 @@ Run `scripts\doctor-windows.ps1`. The command shim normally starts `webai-dispat
 
 ## Native host unavailable
 
-Re-run `scripts\install-windows.ps1`, reload the unpacked extension, and verify the extension ID is `oglpfnmmebpfejpldjfjnkhhiebjcdfi`.
+Re-run `scripts\install-windows.ps1`, reload the unpacked extension, and verify the unpacked development extension ID is `oglpfnmmebpfejpldjfjnkhhiebjcdfi`. Store installs use the Store Item ID recorded in `chrome-store/store-extension-id.txt`; `doctor-windows.ps1` verifies that the Native Messaging manifest allows every configured ID.
 
 ## No enrolled workers
 

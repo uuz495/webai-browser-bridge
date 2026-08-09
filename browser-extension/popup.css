@@ -1,59 +1,23 @@
-:root {
-  color-scheme: light dark;
-  font-family: system-ui, sans-serif;
-}
-
-body {
-  margin: 0;
-  min-width: 360px;
-}
-
-main {
-  padding: 16px;
-}
-
-h1 {
-  font-size: 16px;
-  margin: 0 0 8px;
-}
-
-p {
-  font-size: 13px;
-  line-height: 1.4;
-  margin: 0 0 12px;
-}
-
-button {
-  cursor: pointer;
-  font: inherit;
-  padding: 8px 12px;
-}
-
-label {
-  display: block;
-  font-size: 13px;
-  margin-top: 14px;
-}
-
-input[type="number"] {
-  font: inherit;
-  margin: 6px 6px 0 0;
-  padding: 7px;
-  width: 64px;
-}
-
-button + pre + button {
-  margin-top: 14px;
-}
-
-pre {
-  background: color-mix(in srgb, CanvasText 8%, Canvas);
-  border-radius: 6px;
-  font-size: 12px;
-  line-height: 1.4;
-  margin: 12px 0 0;
-  max-height: 320px;
-  overflow: auto;
-  padding: 10px;
-  white-space: pre-wrap;
-}
+:root { color-scheme: light dark; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+body { margin: 0; min-width: 390px; }
+main { padding: 16px; }
+.product-header { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; }
+.product-header p { margin-bottom: 0; }
+h1 { font-size: 17px; margin: 0 0 3px; }
+h2 { font-size: 14px; margin: 18px 0 8px; }
+p { font-size: 13px; line-height: 1.45; margin: 0 0 10px; }
+.privacy-card { border: 1px solid color-mix(in srgb, CanvasText 18%, Canvas); border-radius: 10px; padding: 12px; background: color-mix(in srgb, CanvasText 4%, Canvas); }
+.privacy-card h2 { margin-top: 0; }
+.consent-row { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0; font-size: 13px; line-height: 1.4; }
+.consent-row input { margin-top: 3px; }
+.button-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.policy-link { margin-top: 9px; }
+a { color: LinkText; }
+button { cursor: pointer; font: inherit; padding: 8px 12px; margin-right: 4px; }
+button.secondary { opacity: .88; }
+button:disabled { cursor: not-allowed; opacity: .5; }
+label { display: block; font-size: 13px; margin-top: 12px; }
+input[type="text"] { box-sizing: border-box; font: inherit; margin: 6px 6px 8px 0; padding: 7px; width: 100%; }
+input[type="number"] { font: inherit; margin: 6px 6px 0 0; padding: 7px; width: 64px; }
+button + pre + button { margin-top: 12px; }
+pre { background: color-mix(in srgb, CanvasText 8%, Canvas); border-radius: 6px; font-size: 11px; line-height: 1.4; margin: 9px 0 0; max-height: 220px; overflow: auto; padding: 9px; white-space: pre-wrap; }

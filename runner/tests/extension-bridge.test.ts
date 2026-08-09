@@ -1175,7 +1175,10 @@ test("extension bridge preserves a task-bound answer after bounded canonical URL
     const running = runChatGptExtensionTask(task, outDir);
     const pending = join(bridge, "pending", "task-extension-reopen-recovery.json");
     let request: Record<string, unknown> | undefined;
-    for (let attempt = 0; attempt < 50; attempt += 1) {
+    // The full browser/runner suite is filesystem-heavy and runs tests concurrently.
+    // Match the other synthetic extension admission fixtures: allow up to six seconds
+    // for the pending request to become visible without changing production timeouts.
+    for (let attempt = 0; attempt < 300; attempt += 1) {
       try {
         request = JSON.parse(await readFile(pending, { encoding: "utf8" })) as Record<string, unknown>;
         break;

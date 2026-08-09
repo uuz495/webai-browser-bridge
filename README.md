@@ -116,6 +116,12 @@ npm test
 
 The browser suite exercises real failure history: model-menu drift, stale composer state, delayed upload readiness, MV3 detaches, tab loss, ambiguous sends, persistence drift, Activity UI changes, connector rendering changes, generated-file download variants, worker routing, and retry/idempotency boundaries.
 
+## Chrome Web Store
+
+The extension includes a Chrome Web Store packaging and review track under `chrome-store/`. Store releases use the same production browser code as the GitHub build, with unused permissions removed, versioned local-data consent, a public privacy policy, reviewer test instructions, and a minimal runtime-only Store ZIP. Until the first Store review is published, GitHub releases continue to support **Load unpacked** installation.
+
+Run `python scripts/validate-chrome-store.py` and `python scripts/package-chrome-store-bootstrap.py` before the first Dashboard upload. The GitHub/unpacked extension keeps its existing development ID; after the Dashboard allocates the Store public key, `scripts/set-chrome-store-key.py` records a separate Store ID and the Windows Native Messaging installer allows both origins. Only then does `python scripts/package-chrome-store.py` produce a submission-ready Store ZIP.
+
 ## Privacy boundary
 
 Before publication, source and release artifacts must be checked for personal paths, account/profile defaults, credentials, browser state, private deployment identifiers, and private MCP/control-plane material. Security-test fixtures containing deliberately fake token/key/cookie shapes are retained because they verify the scanners themselves.

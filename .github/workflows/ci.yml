@@ -43,5 +43,10 @@ jobs:
       - name: Runner and browser regression
         working-directory: runner
         run: npm test
+      - name: Chrome Web Store validation
+        run: |
+          python scripts/validate-chrome-store.py
+          python scripts/package-chrome-store-bootstrap.py
+          python scripts/package-chrome-store.py --allow-dev-key
       - name: Public source audit
         run: python scripts/audit_public.py

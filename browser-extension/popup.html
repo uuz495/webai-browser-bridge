@@ -3,28 +3,42 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>WebAI tab bridge</title>
+    <title>WebAI Browser Bridge</title>
     <link rel="stylesheet" href="popup.css">
   </head>
   <body>
     <main>
-      <h1>WebAI tab bridge</h1>
-      <p>Checks are read-only. The test below submits only after an explicit click.</p>
+      <header class="product-header">
+        <img src="icons/icon48.png" width="40" height="40" alt="">
+        <div><h1>WebAI Browser Bridge</h1><p>Local WebAI CLI ↔ your signed-in ChatGPT tab.</p></div>
+      </header>
+      <section class="privacy-card" aria-labelledby="privacy-heading">
+        <h2 id="privacy-heading">Local data consent</h2>
+        <p><strong>Before WebAI can access a task:</strong> the bridge may read the ChatGPT task page, submit prompts/files you explicitly request, read the matching assistant result, and transiently observe first-party download metadata needed for generated artifacts.</p>
+        <p>Task data goes only to ChatGPT for the requested task and to the WebAI companion app on this computer. No developer analytics, ads, or prompt telemetry.</p>
+        <label class="consent-row" for="privacy-consent"><input id="privacy-consent" type="checkbox"><span>I understand and consent to this local task data handling.</span></label>
+        <div class="button-row"><button id="save-consent" type="button">Save consent</button><button id="revoke-consent" type="button" class="secondary">Revoke consent &amp; disable bridge</button></div>
+        <p class="policy-link"><a href="https://github.com/uuz495/webai-browser-bridge/blob/main/PRIVACY.md" target="_blank" rel="noreferrer">Privacy policy</a></p>
+        <pre id="privacy-result" aria-live="polite">Checking…</pre>
+      </section>
       <h2>Chrome worker identity</h2>
-      <p>Enroll only from the authenticated Chrome profile that WebAI is allowed to use.</p>
+      <p>Enroll only the signed-in Chrome profile that WebAI is allowed to use.</p>
       <label for="profile-directory">Chrome profile directory</label>
       <input id="profile-directory" type="text" value="" placeholder="Profile 1" autocomplete="off">
-      <button id="enroll-worker" type="button">Enroll this Chrome profile</button>
+      <button id="enroll-worker" type="button" disabled>Enroll this Chrome profile</button>
       <pre id="worker-result" aria-live="polite">Checking…</pre>
-      <button id="run" type="button">Run check</button>
+      <h2>Diagnostics</h2>
+      <p>Read-only checks do not submit a prompt. The authorized math test submits only after an explicit click.</p>
+      <button id="run" type="button" disabled>Run ChatGPT read-only check</button>
       <pre id="result" aria-live="polite">Not run.</pre>
       <button id="ping" type="button">Ping native host</button>
       <pre id="bridge-result" aria-live="polite">Not run.</pre>
       <button id="health" type="button">Check daemon health</button>
       <pre id="health-result" aria-live="polite">Not run.</pre>
-      <button id="ask-math" type="button">Ask authorized Pro math test</button>
+      <button id="ask-math" type="button" disabled>Ask authorized Pro math test</button>
       <pre id="ask-result" aria-live="polite">Not run.</pre>
-      <button id="enable-bridge" type="button">Enable automatic task bridge</button>
+      <h2>Automatic bridge</h2>
+      <button id="enable-bridge" type="button" disabled>Enable automatic task bridge</button>
       <button id="disable-bridge" type="button">Disable automatic task bridge</button>
       <label for="bridge-concurrency">Parallel tab workers</label>
       <input id="bridge-concurrency" type="number" min="1" max="10" value="10">
