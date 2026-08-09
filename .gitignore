@@ -1,0 +1,45 @@
+# Local state
+.webai-bridge/
+state/
+runs/
+downloads/
+
+# Secrets and environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Browser/session material
+chrome-profile/
+browser-profile/
+Cookies
+Login Data
+Local State
+
+# Logs and databases
+*.log
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+
+# Build and dependency output
+node_modules/
+target/
+dist/
+build/
+coverage/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# IDE/OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
