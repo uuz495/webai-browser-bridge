@@ -216,6 +216,13 @@ export interface RunnerStatus {
   prompt_verified?: boolean;
   submitted_at?: string;
   submission_evidence?: string;
+  prompt_sha256?: string;
+  prompt_sent?: boolean;
+  submitted_user_turn_id?: string;
+  conversation_created?: boolean;
+  conversation_bound_at?: string;
+  conversation_gate?: "not_created" | "claimed_pre_submit" | "prompt_sent" | "conversation_bound" | "terminal_verified";
+  conversation_gate_evidence?: string;
   extension_worker_id?: string;
   chrome_profile_directory?: string;
   chatgpt_project_name?: string;

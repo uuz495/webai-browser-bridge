@@ -1,4 +1,4 @@
-importScripts("bridge-pool.js", "model-picker-policy.js", "mini-route-circuit.js", "surface-adapter.js", "submission-ledger.js");
+importScripts("bridge-pool.js", "model-picker-policy.js", "mini-route-circuit.js", "surface-adapter.js", "submission-ledger.js", "chatgpt-ui-interruptions.js");
 
 const CHATGPT_URL_PATTERN = /^https:\/\/chatgpt\.com\//i;
 const NATIVE_HOST_NAME = "com.webai.dispatch";
@@ -13,8 +13,11 @@ const CONVERSATION_REOPEN_ATTEMPT_TIMEOUT_MS = 20_000;
 const CONVERSATION_REOPEN_EXHAUSTED_LABEL = "conversation-reopen-exhausted-after-task-bound-completion";
 const READ_ONLY_INSPECT_MODEL_PROFILE = "chatgpt-read-only-inspect";
 const READ_ONLY_RECENT_INDEX_PROMPT = "Read-only recent conversation index. Never submit this text.";
+const READ_ONLY_XHIGH_PROJECT_ROOT_PROBE = "Read-only XHigh project-root inheritance probe. Never submit this text.";
+const XHIGH_SEED_BINDING_KEY = "verifiedXHighSeedBinding";
 const CHATGPT_SURFACE_VERSION = WebAiSurfaceAdapter.SURFACE_VERSION;
 const CHATGPT_SURFACE_LOCATORS = WebAiSurfaceAdapter.LOCATORS;
+const DISMISSIBLE_UI_SEND_RETRY_LIMIT = 3;
 const AUTHORIZED_PRO_MATH_PROMPT = "请使用当前 Pro 模型，完整解答下面这道高考数学压轴风格题。要求只使用高中数学范围内的方法（可用导数，不使用泰勒展开或洛必达法则），写出严谨证明：已知 x≥1。（1）证明 ln x≥2(x-1)/(x+1)；（2）求最大的实数 m，使得对任意 x≥1，恒有 ln x≥2(x-1)/(x+1)+m((x-1)/(x+1))^3。";
 const readOnlyInspectionTabReservations = new Set();
 
@@ -83,6 +86,51 @@ const READ_ONLY_PAGE_PROBE = `(() => {
     const box = element.getBoundingClientRect();
     return style.display !== "none" && style.visibility !== "hidden" && box.width > 0 && box.height > 0;
   };
+  const uiInterruption = (() => {
+    const uiVisible = (element) => {
+      if (!element) return false;
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      return style.display !== "none" && style.visibility !== "hidden" && box.width > 0 && box.height > 0;
+    };
+    const uiNormalize = (value) => String(value ?? "").trim().replace(/\\s+/g, " ");
+    const uiExactTitle = (element) => {
+      if (!element) return false;
+      const candidates = [
+        element,
+        ...Array.from(element.querySelectorAll?.('h1, h2, h3, [role="heading"], strong, p, span, div') ?? [])
+      ];
+      return candidates.some((entry) => /^Too many requests$/i.test(uiNormalize(entry.innerText ?? entry.textContent ?? "")));
+    };
+    const actions = Array.from(document.querySelectorAll?.('button, [role="button"]') ?? [])
+      .filter(uiVisible)
+      .filter((entry) => /^Got it$/i.test(uiNormalize(
+        entry.innerText ?? entry.textContent ?? entry.getAttribute?.('aria-label') ?? entry.getAttribute?.('title') ?? ''
+      )));
+    for (const action of actions) {
+      let scope = action.closest?.('[role="dialog"], [aria-modal="true"], [role="alert"]') ?? null;
+      if (!scope) {
+        let candidate = action.parentElement;
+        for (let depth = 0; candidate && candidate !== document.body && depth < 8; depth += 1) {
+          if (uiVisible(candidate) && uiExactTitle(candidate)) {
+            scope = candidate;
+            break;
+          }
+          candidate = candidate.parentElement;
+        }
+      }
+      if (!scope || !uiVisible(scope) || !uiExactTitle(scope)) continue;
+      const box = action.getBoundingClientRect();
+      return {
+        kind: "too-many-requests",
+        dismissible: true,
+        actionLabel: "Got it",
+        message: uiNormalize(scope.innerText ?? scope.textContent ?? "").slice(0, 1_000),
+        point: { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+      };
+    }
+    return null;
+  })();
   const firstVisible = (selectors) => selectors
     .map((selector) => document.querySelector(selector))
     .find(visible);
@@ -116,6 +164,7 @@ const READ_ONLY_PAGE_PROBE = `(() => {
     loginControlsVisible: Boolean(loginControl),
     composerVisible: Boolean(composer),
     modelButtonVisible: Boolean(modelButton),
+    uiInterruption,
     modelText,
     proSignal: /(^|\\s)Pro($|\\s)/i.test(modelText) || visibleProLabel,
     title: titleText
@@ -308,6 +357,27 @@ function compactReadOnlyInspectionAnswer(value) {
   // passing escaped turn/activity text through the native-host message.
   try {
     const parsed = JSON.parse(String(value ?? ""));
+    if (parsed?.kind === "xhigh-project-root-inheritance") {
+      return JSON.stringify({
+        schemaVersion: 1, readOnly: true, submitted: false, kind: parsed.kind,
+        seedUrl: String(parsed.seedUrl ?? '').slice(0, 512),
+        seedModel: String(parsed.seedModel ?? '').slice(0, 160),
+        projectUrl: String(parsed.projectUrl ?? '').slice(0, 512),
+        projectLink: String(parsed.projectLink ?? '').slice(0, 512),
+        rootModel: String(parsed.rootModel ?? '').slice(0, 160),
+        rootXHighVerified: Boolean(parsed.rootXHighVerified),
+        rootUserCount: Number(parsed.rootUserCount ?? -1),
+        rootAssistantCount: Number(parsed.rootAssistantCount ?? -1),
+        rootModelControls: Array.isArray(parsed.rootModelControls) ? parsed.rootModelControls.slice(0,20) : [],
+        rootNavigationControls: Array.isArray(parsed.rootNavigationControls) ? parsed.rootNavigationControls.slice(0,40) : [],
+        blankNewChatAvailable: Boolean(parsed.blankNewChatAvailable),
+        blankUrl: String(parsed.blankUrl ?? '').slice(0,512),
+        blankModel: String(parsed.blankModel ?? '').slice(0,160),
+        blankXHighVerified: Boolean(parsed.blankXHighVerified),
+        blankUserCount: Number(parsed.blankUserCount ?? -1),
+        blankAssistantCount: Number(parsed.blankAssistantCount ?? -1)
+      });
+    }
     const turns = Array.isArray(parsed?.turns) ? parsed.turns : [];
     const latestAssistant = [...turns].reverse().find((turn) =>
       String(turn?.turnId ?? "") === String(parsed?.lastAssistantTurnId ?? "")
@@ -325,6 +395,21 @@ function compactReadOnlyInspectionAnswer(value) {
       generating: Boolean(parsed?.generating),
       lastUserTurnId: String(parsed?.lastUserTurnId ?? "").slice(0, 128),
       lastAssistantTurnId: String(parsed?.lastAssistantTurnId ?? "").slice(0, 128),
+      modelControls: Array.isArray(parsed?.modelControls)
+        ? parsed.modelControls.slice(0, 20).map((entry) => ({
+            text: String(entry?.text ?? '').slice(0, 160),
+            ariaLabel: String(entry?.ariaLabel ?? '').slice(0, 240),
+            testId: String(entry?.testId ?? '').slice(0, 160)
+          }))
+        : [],
+      navigationControls: Array.isArray(parsed?.navigationControls)
+        ? parsed.navigationControls.slice(0, 80).map((entry) => ({
+            text: String(entry?.text ?? '').slice(0, 160),
+            ariaLabel: String(entry?.ariaLabel ?? '').slice(0, 240),
+            testId: String(entry?.testId ?? '').slice(0, 160),
+            href: String(entry?.href ?? '').slice(0, 512)
+          }))
+        : [],
       activity: {
         verified: Boolean(parsed?.activity?.verified),
         durationSeconds: Number.isFinite(Number(parsed?.activity?.durationSeconds))
@@ -346,6 +431,7 @@ function compactReadOnlyInspectionAnswer(value) {
       // answer is usable without putting an unbounded transcript on the
       // native-message path.  The complete answer remains in ChatGPT.
       latestAssistantExcerpt: boundedTerminalField(String(latestAssistant?.text ?? ""), 768),
+      latestAssistantText: boundedTerminalField(String(latestAssistant?.text ?? ""), 12_000),
       latestAssistantExcerptTruncated: Boolean(latestAssistant?.truncated)
     });
   } catch (_) {
@@ -427,9 +513,9 @@ function committedSubmissionError(result) {
   );
 }
 
-async function commitAutomaticTaskSubmission(identity, tabId) {
+async function commitAutomaticTaskSubmission(identity, tabId, appBinding) {
   const result = await mutateSubmissionLedger((state) =>
-    WebAiSubmissionLedger.commit(state, identity, Date.now(), tabId));
+    WebAiSubmissionLedger.commit(state, identity, Date.now(), tabId, { appBinding }));
   if (result.outcome === "duplicate" || result.outcome === "conflict") {
     throw committedSubmissionError(result);
   }
@@ -442,6 +528,19 @@ async function commitAutomaticTaskSubmission(identity, tabId) {
 function transitionAutomaticTaskSubmission(identity, nextState, details = {}) {
   return mutateSubmissionLedger((state) =>
     WebAiSubmissionLedger.transition(state, identity, nextState, Date.now(), details));
+}
+
+async function recordAutomaticTaskProgress(task, phase, details = {}) {
+  const identity = await automaticSubmissionIdentity(task);
+  return nativeBridgeRequest("record-extension-task-progress", {
+    taskId: String(task.taskId),
+    nonce: String(task.nonce),
+    progressPhase: phase,
+    promptSha256: identity.promptSha256,
+    userTurnId: String(details.userTurnId ?? ""),
+    conversationUrl: String(details.conversationUrl ?? ""),
+    capturedAt: new Date().toISOString()
+  });
 }
 
 function mutateMiniRouteCircuit(mutator) {
@@ -686,6 +785,15 @@ async function loadingTabAccountRateLimit(tabId) {
   try {
     await chrome.debugger.attach(target, "1.3");
     attached = true;
+    const interruptionProbe = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+      expression: WebAiChatGptUiInterruptions.PROBE_EXPRESSION,
+      returnByValue: true
+    });
+    const interruption = interruptionProbe?.result?.value;
+    if (interruption?.kind === "too-many-requests" && interruption?.dismissible === true && interruption?.point) {
+      await dispatchTrustedClick(target, interruption.point);
+      return null;
+    }
     const result = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
       expression: `(() => document.body?.innerText ?? "")()`,
       returnByValue: true
@@ -874,6 +982,33 @@ async function dispatchTrustedClick(target, point) {
   });
 }
 
+async function dismissChatGptTooManyRequestsInterruption(target, state, taskId, stage = "browser recovery") {
+  const interruption = state?.uiInterruption?.kind === "too-many-requests"
+    ? state.uiInterruption
+    : await evaluate(
+        target,
+        WebAiChatGptUiInterruptions.PROBE_EXPRESSION,
+        10_000,
+        `Too many requests interruption probe during ${stage}`
+      );
+  if (interruption?.kind !== "too-many-requests" || interruption?.dismissible !== true || !interruption?.point) return false;
+  await dispatchTrustedClick(target, interruption.point);
+  bridgeLastActivity = taskId
+    ? `Task ${taskId}: dismissed ChatGPT Too many requests UI during ${stage}; continuing`
+    : `Dismissed ChatGPT Too many requests UI during ${stage}; continuing`;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  return true;
+}
+
+async function answerStateWithUiInterruptionRecovery(target, taskId, stage) {
+  let state = await evaluate(target, ANSWER_STATE_PROBE);
+  for (let dismissal = 0; dismissal < 3 && state?.uiInterruption?.kind === "too-many-requests"; dismissal += 1) {
+    await dismissChatGptTooManyRequestsInterruption(target, state, taskId, stage);
+    state = await evaluate(target, ANSWER_STATE_PROBE);
+  }
+  return state;
+}
+
 const TASK_SURFACE_STATE_PROBE = `(() => {
   const visible = (element) => {
     if (!element) return false;
@@ -982,8 +1117,9 @@ async function taskSurfaceState(target) {
   return evaluate(target, TASK_SURFACE_STATE_PROBE);
 }
 
-async function clearStaleWebAiConnectorDraft(target, expectedTaskPrompt = "") {
+async function clearStaleWebAiConnectorDraft(target, expectedTaskPrompt = "", expectedApp = "") {
   const normalizedExpectedTaskPrompt = String(expectedTaskPrompt ?? "").replace(/\r\n/g, "\n").trim();
+  const normalizedExpectedApp = String(expectedApp ?? "").trim();
   const state = await evaluate(target, `(() => {
     const visible = (element) => {
       if (!element) return false;
@@ -999,6 +1135,7 @@ async function clearStaleWebAiConnectorDraft(target, expectedTaskPrompt = "") {
     if (!composer) return { found: false, stale: false };
     const text = (composer.value ?? composer.innerText ?? composer.textContent ?? '').trim();
     const expectedTaskPrompt = ${JSON.stringify(normalizedExpectedTaskPrompt)};
+    const expectedApp = ${JSON.stringify(normalizedExpectedApp)};
     const connectorPillElements = Array.from(composer.querySelectorAll?.('[data-inline-selection-pill]') ?? []);
     const connectorPills = connectorPillElements.length;
     const connectorLabels = connectorPillElements
@@ -1006,6 +1143,10 @@ async function clearStaleWebAiConnectorDraft(target, expectedTaskPrompt = "") {
       .filter(Boolean);
     const connectorOnlyText = /^(?:(?:@?\\s*(?:Google\\s+Drive|GitHub)|@\\s*Test)\\s*)+$/i.test(text);
     const bareMentionDraft = /^@+$/.test(text.replace(/\\s+/g, ''));
+    const normalizedConnectorDraft = Array.from(text.toLowerCase()).filter((ch) => ch.trim()).join('');
+    const normalizedExpectedAppDraft = Array.from(expectedApp.toLowerCase()).filter((ch) => ch.trim()).join('');
+    const appMentionDraft = Boolean(normalizedExpectedAppDraft)
+      && [normalizedExpectedAppDraft, '@' + normalizedExpectedAppDraft, normalizedExpectedAppDraft + '@'].includes(normalizedConnectorDraft);
     let residual = text
       .replace(/[\\u200b\\u2060\\ufeff]/g, ' ')
       .replace(/@?\\s*Google\\s+Drive/gi, ' ')
@@ -1014,7 +1155,7 @@ async function clearStaleWebAiConnectorDraft(target, expectedTaskPrompt = "") {
       .replace(/\\s+/g, ' ')
       .trim();
     // App pills contribute their visible label to contenteditable.innerText. Remove exactly one
-    // occurrence per concrete pill so the app chrome (for example, a connected App label) is not mistaken for
+    // occurrence per concrete pill so the App chrome is not mistaken for
     // user-authored prose. Any additional matching text remains residual and stays protected.
     for (const label of connectorLabels) {
       const index = residual.toLocaleLowerCase().indexOf(label.toLocaleLowerCase());
@@ -1034,10 +1175,10 @@ async function clearStaleWebAiConnectorDraft(target, expectedTaskPrompt = "") {
         || (expectedTaskPrompt.startsWith(normalizedText)
           && normalizedText.includes('[WebAI transport binding:')));
     const taskOwnedDraft = markerBoundDraft || currentTaskDraft;
-    const hasConnectorDraft = connectorPills > 0 || connectorOnlyText || bareMentionDraft;
-    const stale = hasConnectorDraft && !residual;
+    const hasConnectorDraft = connectorPills > 0 || connectorOnlyText || bareMentionDraft || appMentionDraft;
+    const stale = appMentionDraft || (hasConnectorDraft && !residual);
     if (stale || taskOwnedDraft) composer.focus();
-    return { found: true, stale, taskOwnedDraft, blocked: hasConnectorDraft && Boolean(residual) && !taskOwnedDraft, text: text.slice(0, 300), residual: residual.slice(0, 300), connectorPills, connectorLabels, connectorOnlyText };
+    return { found: true, stale, taskOwnedDraft, blocked: hasConnectorDraft && Boolean(residual) && !taskOwnedDraft && !appMentionDraft, text: text.slice(0, 300), residual: residual.slice(0, 300), connectorPills, connectorLabels, connectorOnlyText };
   })()`);
   if (state?.blocked) {
     throw new BridgeExecutionError(
@@ -1400,6 +1541,9 @@ async function enterAssignedProjectContext(task, target) {
   let projectsToggleDomFallbackUsed = false;
   let projectIndexFallbackUsed = false;
   while (Date.now() < deadline) {
+    if (await dismissChatGptTooManyRequestsInterruption(target, undefined, task.taskId, "project routing")) {
+      continue;
+    }
     lastState = await evaluate(target, `(() => {
       const expectedPath = ${JSON.stringify(expectedPath)};
       const projectName = ${JSON.stringify(projectName)};
@@ -1840,6 +1984,7 @@ async function assertAssignedProjectContext(task, target, stage) {
   let stableSamples = 0;
   let lastState;
   while (Date.now() < deadline) {
+    await dismissChatGptTooManyRequestsInterruption(target, undefined, task.taskId, `project verification before ${stage}`);
     lastState = await evaluate(target, `(() => {
       const visible = (element) => {
         if (!element) return false;
@@ -1906,6 +2051,125 @@ function assertAssignedProjectConversation(task, conversationUrl) {
   }
 }
 
+function projectRootSegment(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.hostname !== "chatgpt.com") return "";
+    return url.pathname.match(/^\/g\/([^/]+)\/project\/?$/)?.[1] ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function compatibleProjectRoots(left, right) {
+  const a = projectRootSegment(left);
+  const b = projectRootSegment(right);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const compatible = (base, candidate) => candidate.startsWith(`${base}-`)
+    && /^[A-Za-z0-9_-]+$/.test(candidate.slice(base.length + 1));
+  return compatible(a, b) || compatible(b, a);
+}
+
+async function verifiedXHighSeedForTask(task) {
+  if (task?.reuseTabNonce || task?.modelProfile !== "chatgpt-thinking-max") return undefined;
+  const stored = await chrome.storage.local.get(XHIGH_SEED_BINDING_KEY);
+  const binding = stored?.[XHIGH_SEED_BINDING_KEY];
+  const conversationUrl = canonicalConversationUrl(binding?.conversationUrl ?? "");
+  const projectUrl = canonicalProjectUrl(binding?.projectUrl ?? "");
+  if (!conversationUrl || !projectUrl || !xhighModelEvidence(binding?.modelText)) return undefined;
+  if (task?.projectUrl && !compatibleProjectRoots(task.projectUrl, projectUrl)) return undefined;
+  if (task?.projectName && binding?.projectName
+      && String(task.projectName).trim().toLocaleLowerCase() !== String(binding.projectName).trim().toLocaleLowerCase()) {
+    return undefined;
+  }
+  return { conversationUrl, projectUrl, modelText: String(binding.modelText), projectName: String(binding.projectName ?? "") };
+}
+
+async function enterAssignedProjectFromVerifiedXHighSeed(task, target) {
+  const seedUrl = canonicalConversationUrl(task?.xhighSeedConversationUrl ?? "");
+  const seedProjectUrl = canonicalProjectUrl(task?.xhighSeedProjectUrl ?? "");
+  if (!seedUrl || !seedProjectUrl) return false;
+  const tab = await chrome.tabs.get(target.tabId);
+  if (canonicalConversationUrl(tab?.url ?? "") !== seedUrl) {
+    throw new BridgeExecutionError("xhigh-seed-route-mismatch", `XHigh seed tab opened on ${tab?.url ?? "unknown"}, expected ${seedUrl}.`);
+  }
+  const seedModel = await waitForSelectedTaskModel(target, "chatgpt-thinking-max", 10);
+  if (!seedModel || !xhighModelEvidence(seedModel)) {
+    throw new BridgeExecutionError("xhigh-seed-not-verified", `Stored XHigh seed is no longer explicit XHigh: ${seedModel || "unavailable"}.`);
+  }
+  const expectedProjectSegment = projectRootSegment(seedProjectUrl);
+  const projectLink = await evaluate(target, `(() => {
+    const expectedSegment = ${JSON.stringify(expectedProjectSegment)};
+    const visible = (element) => {
+      if (!element) return false;
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
+    };
+    const projectSegment = (value) => {
+      try {
+        const url = new URL(value, location.href);
+        return url.pathname.match(/^\\/g\\/([^/]+)\\/project\\/?$/)?.[1] || '';
+      } catch { return ''; }
+    };
+    const compatible = (base, candidate) => base === candidate
+      || (candidate.startsWith(base + '-') && /^[A-Za-z0-9_-]+$/.test(candidate.slice(base.length + 1)))
+      || (base.startsWith(candidate + '-') && /^[A-Za-z0-9_-]+$/.test(base.slice(candidate.length + 1)));
+    const links = Array.from(document.querySelectorAll('a[href]')).filter(visible);
+    const entry = links.find((item) => compatible(expectedSegment, projectSegment(item.href)));
+    if (!entry) return null;
+    const box = entry.getBoundingClientRect();
+    return { href: entry.href, point: { x: box.left + box.width / 2, y: box.top + box.height / 2 } };
+  })()`);
+  if (!projectLink?.point) {
+    throw new BridgeExecutionError("xhigh-project-link-missing", "Verified XHigh seed exposed no matching project-home link.");
+  }
+  await dispatchTrustedClick(target, projectLink.point);
+  const deadline = Date.now() + 25_000;
+  let rootState;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    rootState = await evaluate(target, `(() => {
+      const visible = (element) => {
+        if (!element) return false;
+        const style = getComputedStyle(element);
+        const box = element.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
+      };
+      const composer = [
+        document.querySelector('#prompt-textarea'),
+        document.querySelector('[data-testid="composer"] [contenteditable="true"]')
+      ].find(visible);
+      return {
+        url: location.href,
+        readyState: document.readyState,
+        composerReady: Boolean(composer),
+        userCount: Array.from(document.querySelectorAll('[data-message-author-role="user"]')).filter(visible).length,
+        assistantCount: Array.from(document.querySelectorAll('[data-message-author-role="assistant"]')).filter(visible).length
+      };
+    })()`);
+    if (rootState?.readyState === "complete" && rootState?.composerReady
+        && compatibleProjectRoots(rootState?.url ?? "", seedProjectUrl)) break;
+  }
+  if (!rootState?.composerReady || !compatibleProjectRoots(rootState?.url ?? "", seedProjectUrl)
+      || canonicalConversationUrl(rootState?.url ?? "")) {
+    throw new BridgeExecutionError("xhigh-project-root-unavailable", `XHigh seed did not reach a non-conversation project root: ${JSON.stringify(rootState).slice(0, 1600)}`);
+  }
+  // The project landing page can visibly preview its most recent conversation while the address
+  // remains the non-conversation /project route. Do not mistake that SPA preview for the durable
+  // destination. The post-send turn-id gate below proves that the actual submitted task created a
+  // fresh conversation rather than appending to this preview.
+  task.xhighSeedPreviewUserCount = Number(rootState.userCount ?? 0);
+  task.xhighSeedPreviewAssistantCount = Number(rootState.assistantCount ?? 0);
+  const rootModel = await waitForSelectedTaskModel(target, "chatgpt-thinking-max", 10);
+  if (!rootModel || !xhighModelEvidence(rootModel)) {
+    throw new BridgeExecutionError("xhigh-root-not-persisted", `Explicit XHigh did not persist onto the empty project root: ${rootModel || "unavailable"}.`);
+  }
+  bridgeLastActivity = `Task ${task.taskId}: inherited explicit ${rootModel} onto empty project root`;
+  return true;
+}
+
 async function resolveAutomaticTaskTab(task) {
   if (!task.tabNonce) throw new BridgeExecutionError("bad-task", "Extension task has no tab nonce.");
   if (!task.reuseTabNonce) {
@@ -1914,7 +2178,13 @@ async function resolveAutomaticTaskTab(task) {
     // Use a normal active tab in the enrolled profile instead. Composer/model interaction is
     // capacity-limited by the bridge pool, and completed roots retain this exact tab for follow-up.
     let lastOpenError;
-    const startUrl = automaticTaskStartUrl(task);
+    const xhighSeed = await verifiedXHighSeedForTask(task);
+    if (xhighSeed) {
+      task.xhighSeedConversationUrl = xhighSeed.conversationUrl;
+      task.xhighSeedProjectUrl = xhighSeed.projectUrl;
+      task.xhighSeedModelText = xhighSeed.modelText;
+    }
+    const startUrl = xhighSeed?.conversationUrl ?? automaticTaskStartUrl(task);
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const tab = await chrome.tabs.create({
         url: startUrl,
@@ -2099,6 +2369,18 @@ async function workSolPowerState(target) {
   })()`);
 }
 
+function xhighModelEvidence(value) {
+  const text = String(value ?? "");
+  return /(?:extra\s+high|xhigh|x-high|heavy)/i.test(text);
+}
+
+function staleStopCompletionEvidence(state, answer, complete) {
+  if (!answer || !complete || state?.generating !== true) return false;
+  if (Number(state?.generationSignals?.streamingMarkers ?? 0) !== 0) return false;
+  const completion = String(state?.completionSignals?.matched?.text ?? "").trim();
+  return /^(?:Worked for|Thought for|Thinking for)\b/i.test(completion);
+}
+
 async function inspectWorkSolPower(target, setMax = false) {
   // On the current project composer the visible pill can say only "Pro" while
   // the already-open compact menu carries the actual model row ("GPT-5.6 Sol")
@@ -2118,7 +2400,7 @@ async function inspectWorkSolPower(target, setMax = false) {
         power = await workSolPowerState(target);
       }
     }
-    if (!power?.maxed) return undefined;
+    if (!power?.maxed || !/(?:GPT[-\s]?)?[\d.]+\s+Sol\b/i.test(power.text)) return undefined;
     const modelName = power.text.match(/(?:GPT[-\s]?)?[\d.]+\s+Sol\b/i)?.[0] ?? "Sol";
     return `${modelName} Power ${power.now}/${power.max}`;
   }
@@ -2146,7 +2428,7 @@ async function inspectWorkSolPower(target, setMax = false) {
   await new Promise((resolve) => setTimeout(resolve, 400));
   try {
     let power = await workSolPowerState(target);
-    if (!power?.point) return undefined;
+    if (!power?.point || !/(?:GPT[-\s]?)?[\d.]+\s+Sol\b/i.test(power.text)) return undefined;
     if (setMax && !power.maxed) {
       await dispatchTrustedClick(target, power.point);
       await dispatchDebuggerKey(target, "End", "End", 35);
@@ -2158,8 +2440,8 @@ async function inspectWorkSolPower(target, setMax = false) {
         power = await workSolPowerState(target);
       }
     }
-    if (!power?.maxed) return undefined;
-    const modelName = control.text.replace(/Light$/i, '').trim();
+    if (!power?.maxed || !/(?:GPT[-\s]?)?[\d.]+\s+Sol\b/i.test(power.text)) return undefined;
+    const modelName = power.text.match(/(?:GPT[-\s]?)?[\d.]+\s+Sol\b/i)?.[0] ?? 'Sol';
     return `${modelName} Power ${power.now}/${power.max}`;
   } finally {
     await dispatchDebuggerKey(target, "Escape", "Escape", 27).catch(() => undefined);
@@ -2198,13 +2480,7 @@ async function readSelectedTaskModel(target, profile) {
       .filter(Boolean);
     return advancedValues.find((text) => policy.currentPatterns.some((source) => new RegExp(source, 'i').test(text)));
   })()`);
-  if (selected) {
-    if (profile === "chatgpt-thinking-max" && /(?:GPT[-\s]?)?[\d.]+\s+Sol$/i.test(selected)) {
-      return inspectWorkSolPower(target, false);
-    }
-    return selected;
-  }
-  if (profile === "chatgpt-thinking-max") return inspectWorkSolPower(target, false);
+  if (selected) return selected;
   return undefined;
 }
 
@@ -2499,6 +2775,144 @@ function storeAutomaticTaskTab(task, tabId, conversationUrl, conversationTitle) 
   return operation;
 }
 
+async function selectExplicitXHighModel(target) {
+  const already = await readSelectedTaskModel(target, "chatgpt-thinking-max");
+  if (already && xhighModelEvidence(already)) return already;
+  const control = await evaluate(target, `(() => {
+    const visible = (element) => {
+      if (!element) return false;
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
+    };
+    const controls = [...new Set([
+      ...document.querySelectorAll('button.__composer-pill[aria-haspopup="menu"]'),
+      ...document.querySelectorAll('[data-testid="composer"] button[aria-haspopup="menu"]'),
+      ...document.querySelectorAll('[data-testid="model-switcher-dropdown-button"]')
+    ])].filter(visible);
+    const entry = controls.find((candidate) => {
+      const text = (candidate.textContent ?? '').trim().replace(/\\s+/g, ' ');
+      return /^(?:Pro|Extra High|XHigh|X-High|Heavy|(?:GPT[-\\s]?)?[\\d.]+.*)$/i.test(text);
+    }) ?? controls[0];
+    if (!entry) return null;
+    const box = entry.getBoundingClientRect();
+    return { text: (entry.textContent ?? '').trim().replace(/\\s+/g, ' ').slice(0, 160), point: { x: box.left + box.width / 2, y: box.top + box.height / 2 } };
+  })()`);
+  if (!control?.point) throw new BridgeExecutionError("xhigh-model-unavailable", "No composer model control was available for explicit XHigh selection.");
+  const diagnostics = [];
+  const scanExplicit = async (stage) => {
+    const snapshot = await evaluate(target, `(() => {
+      const visible = (element) => {
+        if (!element) return false;
+        const style = getComputedStyle(element);
+        const box = element.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
+      };
+      const explicit = /^(?:Extra High|XHigh|X-High|Heavy|(?:(?:GPT[-\\s]?)?[\\d.]+\\s*(?:Thinking|Sol))\\s+(?:Extra High|XHigh|X-High|Heavy))$/i;
+      const roots = Array.from(document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-radix-menu-content], [data-headlessui-portal]')).filter(visible);
+      const raw = roots.length ? roots.flatMap((root) => [root, ...root.querySelectorAll('*')]) : Array.from(document.querySelectorAll('body *'));
+      const entries = raw.filter(visible).map((entry) => {
+        const text = (entry.textContent ?? '').trim().replace(/\\s+/g, ' ');
+        const box = entry.getBoundingClientRect();
+        return {
+          entry,
+          text,
+          role: entry.getAttribute?.('role'),
+          aria: entry.getAttribute?.('aria-label'),
+          testId: entry.getAttribute?.('data-testid'),
+          area: box.width * box.height
+        };
+      }).filter((entry) => entry.text || entry.aria || entry.role || entry.testId);
+      const matches = entries.filter((entry) => explicit.test(entry.text)).sort((a,b) => a.text.length - b.text.length || a.area - b.area);
+      const choice = matches[0];
+      let point = null;
+      if (choice) {
+        const clickTarget = choice.entry.closest('button, [role="menuitemradio"], [role="menuitem"], [role="option"], [data-radix-collection-item], [tabindex]') ?? choice.entry;
+        const box = clickTarget.getBoundingClientRect();
+        point = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      }
+      const menuText = [...new Set(entries.map((entry) => entry.text).filter(Boolean))].slice(0,120);
+      return { ok: Boolean(choice && point), text: choice?.text ?? null, point, menuText };
+    })()`);
+    diagnostics.push({ stage, menuText: snapshot?.menuText ?? [] });
+    return snapshot;
+  };
+  const chooseIfPresent = async (stage) => {
+    const found = await scanExplicit(stage);
+    if (!found?.ok) return undefined;
+    await dispatchTrustedClick(target, found.point);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const verified = await waitForSelectedTaskModel(target, "chatgpt-thinking-max", 10);
+    if (!verified || !xhighModelEvidence(verified)) {
+      throw new BridgeExecutionError("xhigh-selection-not-persisted", `Explicit XHigh selection did not persist; selected=${verified || "unavailable"}; clicked=${found.text}`);
+    }
+    return verified;
+  };
+  const findGateway = async (kind) => evaluate(target, `(() => {
+    const kind = ${JSON.stringify(kind)};
+    const visible = (element) => {
+      if (!element) return false;
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
+    };
+    const entries = Array.from(document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [data-radix-collection-item], button')).filter(visible);
+    const wanted = entries.find((entry) => {
+      const text = (entry.textContent ?? '').trim().replace(/\\s+/g, ' ');
+      const aria = (entry.getAttribute?.('aria-label') ?? '').trim();
+      if (kind === 'advanced') return /^Advanced$/i.test(text) || /show advanced options/i.test(aria);
+      if (kind === 'model') return /^Model(?:GPT[-\\s]?[\\d.]+.*)?$/i.test(text) && (entry.querySelector?.('[data-testid="menu-item-submenu-chevron"]') || /GPT/i.test(text));
+      if (kind === 'effort') return /^Effort(?:Pro|High|Extra High|XHigh|X-High|Heavy|Standard|Medium)?$/i.test(text) && (entry.querySelector?.('[data-testid="menu-item-submenu-chevron"]') || /Effort/i.test(text));
+      return false;
+    });
+    if (!wanted) return null;
+    const box = wanted.getBoundingClientRect();
+    return { text: (wanted.textContent ?? '').trim().replace(/\\s+/g, ' ').slice(0,240), point: { x: box.left + box.width / 2, y: box.top + box.height / 2 } };
+  })()`);
+  await dispatchTrustedClick(target, control.point);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  let verified = await chooseIfPresent('root-menu');
+  if (verified) return verified;
+  const advanced = await findGateway('advanced');
+  if (advanced?.point) {
+    await dispatchTrustedClick(target, advanced.point);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    verified = await chooseIfPresent('advanced-menu');
+    if (verified) return verified;
+  }
+  for (const kind of ['model', 'effort']) {
+    const gateway = await findGateway(kind);
+    if (!gateway?.point) {
+      diagnostics.push({ stage: `${kind}-gateway-missing`, menuText: [] });
+      continue;
+    }
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+      type: "mouseMoved", x: gateway.point.x, y: gateway.point.y, button: "none"
+    });
+    await new Promise((resolve) => setTimeout(resolve, 850));
+    verified = await chooseIfPresent(`${kind}-submenu-hover`);
+    if (verified) return verified;
+    await dispatchTrustedClick(target, gateway.point);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    verified = await chooseIfPresent(`${kind}-submenu-click`);
+    if (verified) return verified;
+    await dispatchDebuggerKey(target, "Escape", "Escape", 27).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await dispatchTrustedClick(target, control.point);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const advancedAgain = await findGateway('advanced');
+    if (advancedAgain?.point) {
+      await dispatchTrustedClick(target, advancedAgain.point);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  }
+  await dispatchDebuggerKey(target, "Escape", "Escape", 27).catch(() => undefined);
+  throw new BridgeExecutionError(
+    "xhigh-model-unavailable",
+    `Explicit XHigh option was not present anywhere in the current picker; current=${control.text || "unknown"}; topology=${JSON.stringify(diagnostics).slice(0, 18000)}`
+  );
+}
+
 async function selectTaskModel(target, profile, { allowWorkSol = true } = {}) {
   const policy = WebAiModelPicker.modelPickerPolicy(profile);
   const wanted = policy.wanted;
@@ -2507,6 +2921,10 @@ async function selectTaskModel(target, profile, { allowWorkSol = true } = {}) {
   // that transient empty DOM as an unavailable model.
   const surface = await waitForTaskModelSurface(target, profile);
   const current = surface.selected;
+  if (profile === "chatgpt-thinking-max") {
+    if (current && xhighModelEvidence(current)) return current;
+    return selectExplicitXHighModel(target);
+  }
   if (current) return current;
   if (profile === "chatgpt-thinking-max" && allowWorkSol) {
     const workSol = await inspectWorkSolPower(target, true);
@@ -3210,7 +3628,7 @@ async function findConnectorMenuCandidate(target, connector, plus) {
       const text = canonical(value);
       if (text === wanted) return true;
       // Current ChatGPT plugin search can render the same connected App label twice inside one
-      // actionable row. Accept only the exact duplicated canonical label; never fuzzy-match substrings.
+      // actionable row. Accept only the exact duplicated canonical App label; never fuzzy-match substrings.
       return Boolean(wanted) && text === wanted + wanted;
     };
     const visible = (element) => {
@@ -3400,8 +3818,10 @@ async function focusConnectorPickerForTypeahead(target, plus) {
     const root = picked.root;
     if (!root.hasAttribute('tabindex')) root.setAttribute('tabindex', '-1');
     root.focus({ preventScroll: true });
+    const acceptsText = ['INPUT', 'TEXTAREA'].includes(root.tagName) || root.isContentEditable === true;
     return {
       ok: document.activeElement === root,
+      acceptsText,
       reason: document.activeElement === root ? null : 'picker-focus-rejected',
       tag: root.tagName,
       role: root.getAttribute('role'),
@@ -3632,7 +4052,7 @@ async function activateTaskConnectors(target, task, surfaceState) {
     if (!candidate?.ok && hasPluginSearchHint) {
       const searchFocus = await focusConnectorPickerForTypeahead(target, plus);
       let searched = candidate;
-      if (searchFocus?.ok) {
+      if (searchFocus?.ok && searchFocus?.acceptsText) {
         for (const character of connector) await dispatchDebuggerTextKey(target, character);
         // Plugin search results are virtualized and can arrive noticeably later on a reused
         // follow-up conversation. Poll the already-open picker for a bounded interval instead of
@@ -3714,7 +4134,7 @@ async function activateTaskConnectors(target, task, surfaceState) {
     // Keep the plus-menu path authoritative and run the target-scoped mention fallback against an
     // empty composer. A raw unresolved mention can prevent the plus trigger from opening and cause
     // later fallbacks to duplicate plain text.
-    await clearStaleWebAiConnectorDraft(target).catch(() => undefined);
+    await clearStaleWebAiConnectorDraft(target, "", connector).catch(() => undefined);
     await activateConnectorMention(
       target,
       connector,
@@ -4129,6 +4549,51 @@ async function observeTaskBoundProThinking(target, assistantTurnId) {
 }
 
 const ANSWER_STATE_PROBE = `(() => {
+  const uiInterruption = (() => {
+    const uiVisible = (element) => {
+      if (!element) return false;
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      return style.display !== "none" && style.visibility !== "hidden" && box.width > 0 && box.height > 0;
+    };
+    const uiNormalize = (value) => String(value ?? "").trim().replace(/\\s+/g, " ");
+    const uiExactTitle = (element) => {
+      if (!element) return false;
+      const candidates = [
+        element,
+        ...Array.from(element.querySelectorAll?.('h1, h2, h3, [role="heading"], strong, p, span, div') ?? [])
+      ];
+      return candidates.some((entry) => /^Too many requests$/i.test(uiNormalize(entry.innerText ?? entry.textContent ?? "")));
+    };
+    const actions = Array.from(document.querySelectorAll?.('button, [role="button"]') ?? [])
+      .filter(uiVisible)
+      .filter((entry) => /^Got it$/i.test(uiNormalize(
+        entry.innerText ?? entry.textContent ?? entry.getAttribute?.('aria-label') ?? entry.getAttribute?.('title') ?? ''
+      )));
+    for (const action of actions) {
+      let scope = action.closest?.('[role="dialog"], [aria-modal="true"], [role="alert"]') ?? null;
+      if (!scope) {
+        let candidate = action.parentElement;
+        for (let depth = 0; candidate && candidate !== document.body && depth < 8; depth += 1) {
+          if (uiVisible(candidate) && uiExactTitle(candidate)) {
+            scope = candidate;
+            break;
+          }
+          candidate = candidate.parentElement;
+        }
+      }
+      if (!scope || !uiVisible(scope) || !uiExactTitle(scope)) continue;
+      const box = action.getBoundingClientRect();
+      return {
+        kind: "too-many-requests",
+        dismissible: true,
+        actionLabel: "Got it",
+        message: uiNormalize(scope.innerText ?? scope.textContent ?? "").slice(0, 1_000),
+        point: { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+      };
+    }
+    return null;
+  })();
   const boundedMessageText = (value) => {
     const text = String(value ?? '').trim();
     if (text.length <= 240_000) return text;
@@ -4159,6 +4624,15 @@ const ANSWER_STATE_PROBE = `(() => {
   const userMessages = Array.from(document.querySelectorAll('[data-message-author-role="user"]'));
   const lastUser = userMessages.at(-1);
   const lastUserScope = lastUser?.closest('[data-testid^="conversation-turn-"]') ?? lastUser;
+  const composer = [
+    document.querySelector?.('#prompt-textarea'),
+    document.querySelector?.('[data-testid="composer"] [contenteditable="true"]'),
+    document.querySelector?.('textarea[placeholder]')
+  ].find(visible);
+  const composerClone = composer?.cloneNode?.(true);
+  composerClone?.querySelectorAll?.('[data-inline-selection-pill], button, [role="button"], [contenteditable="false"]')
+    ?.forEach((decoration) => decoration.remove());
+  const composerDraftText = String(composerClone?.value ?? composerClone?.innerText ?? composerClone?.textContent ?? '').trim();
   const visibleButtons = Array.from(document.querySelectorAll('button')).filter(visible);
   const stop = visibleButtons.find((button) => {
     const testid = String(button.getAttribute('data-testid') ?? '').trim();
@@ -4186,7 +4660,7 @@ const ANSWER_STATE_PROBE = `(() => {
   // Account throttling is currently rendered as an aria-modal dialog, not an
   // alert. Without this probe its still-mounted Stop button looks like an
   // indefinitely generating task.
-  const rateLimitDialog = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+  const rateLimitDialog = uiInterruption ? null : Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
     .filter(visible)
     .find((entry) => /too many requests|temporarily limited|wait a few minutes|请求过多|请求太快|稍后再试/i.test(entry.innerText ?? entry.textContent ?? ''));
   const rateLimitMessage = (rateLimitDialog?.innerText ?? rateLimitDialog?.textContent ?? '').trim();
@@ -4252,6 +4726,8 @@ const ANSWER_STATE_PROBE = `(() => {
     assistantAnswer: (last?.innerText ?? last?.textContent ?? "").trim(),
     userCount: userMessages.length,
     userAnswer: (lastUser?.innerText ?? lastUser?.textContent ?? "").trim(),
+    composerDraftText,
+    uiInterruption,
     lastUserTurnId: lastUserScope?.getAttribute?.('data-testid') ?? null,
     lastAssistantTurnId: lastAssistantScope?.getAttribute?.('data-testid') ?? null,
     conversationTurns,
@@ -4304,6 +4780,23 @@ const ANSWER_STATE_PROBE = `(() => {
   };
 })()`;
 
+function toolContinuationOnlyTurn(state, expectedUserTurnId) {
+  if (!state || state.generating === true) return false;
+  const expected = String(expectedUserTurnId ?? "").trim();
+  if (!expected) return false;
+  const turns = Array.isArray(state.turnDebug) ? state.turnDebug : [];
+  const userIndex = turns.findIndex((turn) => String(turn?.testid ?? "") === expected);
+  if (userIndex < 0 || userIndex >= turns.length - 1) return false;
+  const laterTurns = turns.slice(userIndex + 1);
+  if (laterTurns.some((turn) => Number(turn?.assistants ?? 0) > 0)) return false;
+  const latest = laterTurns[laterTurns.length - 1];
+  const text = `${String(latest?.textStart ?? "")}
+${String(latest?.textEnd ?? "")}`;
+  return /(?:^|\s)Called tool(?:\s|$)/u.test(text)
+    && Number(state.assistantCount ?? 0) === 0
+    && !String(state.lastAssistantTurnId ?? "").trim();
+}
+
 function preferPersistedAssistantAnswer(currentAnswer, persistedPair) {
   const current = String(currentAnswer ?? "");
   const persisted = String(persistedPair?.assistant?.text ?? "").trim();
@@ -4322,6 +4815,11 @@ function normalizeConversationVerificationText(value) {
     .replace(/[\u200b\u2060\ufeff]/g, " ")
     .trim()
     .replace(/\s+/g, " ");
+}
+
+function webAiTransportBindingIdentity(value) {
+  const match = String(value ?? "").match(/\[WebAI transport binding:\s*task=([A-Za-z0-9_.:-]+);\s*nonce=([A-Za-z0-9-]+)\./i);
+  return match ? `${match[1]}|${match[2]}` : "";
 }
 
 function persistedConversationTextMatches(actualValue, expectedValue) {
@@ -4413,12 +4911,19 @@ function persistedGeneratedArtifactAnswer(value) {
 // acknowledgement.  Keep this deliberately narrow and use it only immediately
 // after our own send click; persisted-conversation verification remains strict.
 function submittedTurnAcknowledgesPrompt(submitState, baseline, prompt) {
-  if (persistedConversationTextMatches(submitState?.userAnswer, prompt)) return true;
+  if (persistedTaskUserTurnMatches(submitState?.userAnswer, prompt)) return true;
   const userCountIncreased = Number(submitState?.userCount ?? 0) > Number(baseline?.userCount ?? 0);
   const lastUserChanged = Boolean(submitState?.userAnswer)
     && submitState.userAnswer !== baseline?.userAnswer;
   const attachmentOnlyTurn = /\b(?:File|Zip Archive)\b/i.test(String(submitState?.userAnswer ?? ""));
   return Boolean((userCountIncreased || lastUserChanged) && submitState?.generating && attachmentOnlyTurn);
+}
+
+function persistedTaskUserTurnMatches(actualValue, expectedValue) {
+  if (persistedConversationTextMatches(actualValue, expectedValue)) return true;
+  const actualBinding = webAiTransportBindingIdentity(actualValue);
+  const expectedBinding = webAiTransportBindingIdentity(expectedValue);
+  return Boolean(actualBinding && expectedBinding && actualBinding === expectedBinding);
 }
 
 function persistedAssistantTurnTextMatches(actualValue, expectedValue) {
@@ -4437,6 +4942,14 @@ function persistedAssistantTurnTextMatches(actualValue, expectedValue) {
     .trim();
   const actual = stripActivityDecoration(actualValue);
   const expected = stripActivityDecoration(expectedValue);
+  const semanticBody = (value) => stripActivityDecoration(value)
+    .replace(/\bCalled tool\b/gi, " ")
+    .replace(/[\p{P}\p{S}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const actualSemantic = semanticBody(actual);
+  const expectedSemantic = semanticBody(expected);
+  if (expectedSemantic.length >= 32 && actualSemantic.includes(expectedSemantic)) return true;
   const shorter = Math.min(actual.length, expected.length);
   const longer = Math.max(actual.length, expected.length);
   if (longer === 0) return false;
@@ -4464,12 +4977,6 @@ function persistedAssistantTurnTextMatches(actualValue, expectedValue) {
   // answer's first paragraph. That changes the long literal prefix even though the same persisted
   // assistant turn and answer body are present. Compare several punctuation-insensitive body
   // anchors as a fallback; the caller additionally binds this check to the exact assistant turn id.
-  const semanticBody = (value) => stripActivityDecoration(value)
-    .replace(/[\p{P}\p{S}]+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const actualSemantic = semanticBody(actual);
-  const expectedSemantic = semanticBody(expected);
   const semanticShorter = Math.min(actualSemantic.length, expectedSemantic.length);
   const semanticLonger = Math.max(actualSemantic.length, expectedSemantic.length);
   if (semanticShorter < 400 || semanticLonger === 0 || semanticShorter / semanticLonger < 0.65) return false;
@@ -4491,7 +4998,7 @@ function findConversationTaskTurn(turnsValue, expectedPrompt, expectedAnswer, pr
     : [];
   const matchingUsers = turns
     .map((turn, index) => ({ turn, index }))
-    .filter(({ turn }) => turn.role === "user" && persistedConversationTextMatches(turn.text, expectedPrompt));
+    .filter(({ turn }) => turn.role === "user" && persistedTaskUserTurnMatches(turn.text, expectedPrompt));
   const preferredUser = matchingUsers.find(({ turn }) => preferredUserTurnId && turn.turnId === preferredUserTurnId);
   const user = preferredUser ?? matchingUsers.at(-1);
   if (!user) return undefined;
@@ -5556,6 +6063,14 @@ async function inspectRecoverableSubmission(task, primary) {
 }
 
 async function resumeSubmittedAutomaticTask(task, record, fallback, fallbackAttempt = 0) {
+  const recoveredAppBinding = record?.appBinding;
+  if (task?.requiredApp && !recoveredAppBinding) {
+    throw new BridgeExecutionError(
+      "required-app-binding-recovery-missing",
+      "Recovered submitted required-App task has no durable App binding; refusing the long answer wait because final binding validation cannot succeed.",
+      true
+    );
+  }
   // Prefer an operator-recovered canonical URL from browser history over a
   // stale provisional WEB ledger URL. The prompt and user-turn id are still
   // verified against the opened conversation before any result is accepted.
@@ -5563,6 +6078,12 @@ async function resumeSubmittedAutomaticTask(task, record, fallback, fallbackAtte
     || canonicalConversationUrl(task?.parentConversationUrl)
     || canonicalConversationUrl(record?.conversationUrl);
   const expectedUserTurnId = String(task?.recoveryUserTurnId || record?.userTurnId || "");
+  if (expectedUserTurnId && ["submitted", "conversation_bound", "completed"].includes(String(record?.state ?? ""))) {
+    await recordAutomaticTaskProgress(task, "submitted", {
+      conversationUrl: record?.conversationUrl,
+      userTurnId: expectedUserTurnId
+    });
+  }
   let tab;
   let target;
   let attached = false;
@@ -5608,6 +6129,10 @@ async function resumeSubmittedAutomaticTask(task, record, fallback, fallbackAtte
         conversationUrl,
         userTurnId: expectedUserTurnId
       });
+      await recordAutomaticTaskProgress(task, "conversation_bound", {
+        conversationUrl,
+        userTurnId: expectedUserTurnId
+      });
     }
     if (!attached) {
       await attachDebugger(target, "attach recovered submitted conversation");
@@ -5616,13 +6141,17 @@ async function resumeSubmittedAutomaticTask(task, record, fallback, fallbackAtte
     const deadline = Date.now() + Math.max(60_000, Number(task.timeoutSeconds || 1800) * 1_000 - 10_000);
     let stableAnswer = "";
     let stablePolls = 0;
+    let staleStopAnswer = "";
+    let staleStopPolls = 0;
     let incompleteCompletedAnswerSince;
     let completedAnswerReloads = 0;
+    let toolContinuationSince;
+    let toolContinuationReloads = 0;
     let lastBridgeLivenessAt = Date.now();
     let lastProgressSnapshotAt = Date.now();
     let accountRateLimitRecorded = false;
     while (Date.now() < deadline) {
-      const state = await evaluate(target, ANSWER_STATE_PROBE);
+      const state = await answerStateWithUiInterruptionRecovery(target, task.taskId, "submitted-task recovery");
       if (state?.errorKind === "account-rate-limited") {
         const rateLimitError = new BridgeExecutionError(
           "account-rate-limited",
@@ -5666,7 +6195,44 @@ async function resumeSubmittedAutomaticTask(task, record, fallback, fallbackAtte
         && pair.assistant.turnId === state?.lastAssistantTurnId;
       const complete = Boolean(pair?.assistant?.answerComplete)
         || (assistantIsLatest && Boolean(state?.answerComplete));
-      const generating = assistantIsLatest && Boolean(state?.generating);
+      const staleStopCandidate = staleStopCompletionEvidence(state, answer, complete);
+      if (staleStopCandidate) {
+        staleStopPolls = answer === staleStopAnswer ? staleStopPolls + 1 : 1;
+        staleStopAnswer = answer;
+      } else {
+        staleStopPolls = 0;
+        staleStopAnswer = "";
+      }
+      const staleStopSettled = staleStopPolls >= 8;
+      const generating = assistantIsLatest && Boolean(state?.generating) && !staleStopSettled;
+      const toolContinuationOnly = !answer
+        && !Boolean(state?.generating)
+        && toolContinuationOnlyTurn(state, expectedUserTurnId);
+      if (toolContinuationOnly) {
+        stableAnswer = "";
+        stablePolls = 0;
+        if (toolContinuationReloads >= COMPLETED_ANSWER_RECOVERY_MAX_RELOADS) {
+          await captureTaskSnapshot(target, task, "tool-continuation-stalled", state).catch(() => undefined);
+          throw new BridgeExecutionError(
+            "tool-continuation-stalled",
+            "Submitted task completed one or more tool calls but produced no final assistant answer after bounded canonical conversation recovery.",
+            true
+          );
+        }
+        toolContinuationSince ??= Date.now();
+        if (Date.now() - toolContinuationSince >= 10_000) {
+          await reloadConversationAnswerState(
+            target,
+            taskBoundPrompt(task),
+            expectedUserTurnId
+          );
+          toolContinuationReloads += 1;
+          toolContinuationSince = undefined;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        continue;
+      }
+      toolContinuationSince = undefined;
       const incompleteCompletedAnswer = Boolean(answer)
         && complete
         && !generating
@@ -5726,13 +6292,16 @@ async function resumeSubmittedAutomaticTask(task, record, fallback, fallbackAtte
             : await waitForSelectedTaskModel(target, task.modelProfile, 6);
           const recoveredDirectExtraHigh = !fallback
             && task.modelProfile === "chatgpt-thinking-max"
-            && /(?:extra\s+high|xhigh|x-high|heavy)/i.test(String(recoveredModelText ?? ""));
+            && xhighModelEvidence(recoveredModelText);
           return {
             answer: stableAnswer,
             modelText: recoveredModelText,
             conversationUrl,
             conversationTitle: state?.title && state.title !== "ChatGPT" ? state.title : `WebAI ${task.taskId}`,
             assistantTurnId: pair.assistant?.turnId,
+            appBinding: recoveredAppBinding
+              ? { ...recoveredAppBinding, assistantTurnId: pair.assistant?.turnId }
+              : undefined,
             tabId: tab.id,
             tabNonce: task.tabNonce,
             activityVerified: activity.verified,
@@ -5854,6 +6423,7 @@ async function executeAutomaticTask(task) {
   try {
     await attachDebugger(target, "attach automatic task tab");
     attached = true;
+    await dismissChatGptTooManyRequestsInterruption(target, undefined, task.taskId, "initial composer preparation");
     // Upload and project routing happen before the durable send boundary. If that path stalls,
     // preserve actual page evidence rather than leaving a claimed task indistinguishable from a
     // healthy one until the runner's submission watchdog expires.
@@ -5867,12 +6437,17 @@ async function executeAutomaticTask(task) {
         })
         .finally(() => { preSubmitSnapshotInFlight = false; });
     }, 60_000);
-    await enterAssignedProjectContext(task, target);
+    const inheritedXHighRoot = await enterAssignedProjectFromVerifiedXHighSeed(task, target);
+    if (!inheritedXHighRoot) await enterAssignedProjectContext(task, target);
 
     let state;
     const composerDeadline = Date.now() + 30_000;
     while (Date.now() < composerDeadline) {
       state = await evaluate(target, READ_ONLY_PAGE_PROBE);
+      if (state?.uiInterruption?.kind === "too-many-requests") {
+        await dismissChatGptTooManyRequestsInterruption(target, state, task.taskId, "composer readiness");
+        continue;
+      }
       if (state?.loginControlsVisible) {
         throw new BridgeExecutionError("auth-required", "The Default ChatGPT profile is not logged in.");
       }
@@ -5889,7 +6464,7 @@ async function executeAutomaticTask(task) {
     // native request has returned. Stop only when reusing that owned conversation, so the next
     // follow-up never types into a still-generating turn.
     if (task.reuseTabNonce) await stopOwnedGenerationIfPresent(target);
-    await clearStaleWebAiConnectorDraft(target, taskBoundPrompt(task));
+    await clearStaleWebAiConnectorDraft(target, taskBoundPrompt(task), task?.requiredApp);
     const activityRequirement = automaticTaskActivityRequirement(task);
     // Keep automatic research on Chat. Model recovery may retry Pro as Extra High, but connector
     // failures must fail closed on the requested surface instead of changing to Work, whose plugin
@@ -5920,7 +6495,7 @@ async function executeAutomaticTask(task) {
     if (!recoveredDraft?.attachmentsReady) {
       await uploadTaskAttachments(target, task.attachments);
     }
-    const baseline = await evaluate(target, ANSWER_STATE_PROBE);
+    const baseline = await answerStateWithUiInterruptionRecovery(target, task.taskId, "pre-submit baseline");
     const focus = await evaluate(target, `(() => {
       const visible = (element) => {
         if (!element) return false;
@@ -5985,6 +6560,7 @@ async function executeAutomaticTask(task) {
     }
     await chrome.debugger.sendCommand(target, "Input.insertText", { text: prompt });
     await new Promise((resolve) => setTimeout(resolve, 300));
+    await dismissChatGptTooManyRequestsInterruption(target, undefined, task.taskId, "prompt-ready verification");
     const submitReady = await evaluate(target, `(() => {
       const visible = (element) => {
         if (!element) return false;
@@ -6014,6 +6590,7 @@ async function executeAutomaticTask(task) {
     // prior model/upload interactions can trigger client-side navigation, so
     // verify the stable project composer once more immediately before commit.
     await assertAssignedProjectContext(task, target, "submission");
+    await dismissChatGptTooManyRequestsInterruption(target, undefined, task.taskId, "final atomic boundary");
     // Snapshot/project verification above may remount the composer. Resolve the final enabled Send
     // control once more immediately before the durable commit and capture only its click point.
     // After the commit, no Runtime.evaluate call may own the send side effect: a navigation can
@@ -6038,7 +6615,7 @@ async function executeAutomaticTask(task) {
     // This durable commit is the at-most-once boundary. It must be persisted before the browser
     // receives the trusted input sequence, and dispatchTrustedClick must be the very next browser
     // operation. The later read-only answer probe decides whether ChatGPT actually accepted it.
-    await commitAutomaticTaskSubmission(submissionIdentity, tab.id);
+    await commitAutomaticTaskSubmission(submissionIdentity, tab.id, connectorActivation.appBinding);
     submitted = true;
     await dispatchTrustedClick(target, finalSend.point);
     // A DOM click can be accepted by the button without ChatGPT actually creating a user
@@ -6050,6 +6627,7 @@ async function executeAutomaticTask(task) {
     let submitState;
     let submitConfirmed = false;
     let acceptedTransientObserved = false;
+    let dismissibleUiSendRetries = 0;
     let quiescentSince = 0;
     while (Date.now() < taskSubmissionDeadline) {
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -6060,6 +6638,55 @@ async function executeAutomaticTask(task) {
       if (userCountIncreased || lastUserChanged) {
         submitConfirmed = true;
         break;
+      }
+      if (submitState?.uiInterruption?.kind === "too-many-requests") {
+        await dismissChatGptTooManyRequestsInterruption(target, submitState, task.taskId, "send acknowledgement");
+        const recoveryDeadline = Date.now() + 1_500;
+        while (Date.now() < recoveryDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          submitState = await evaluate(target, ANSWER_STATE_PROBE);
+          const recoveredUserCountIncreased = Number(submitState?.userCount ?? 0) > Number(baseline?.userCount ?? 0);
+          const recoveredLastUserChanged = Boolean(submitState?.userAnswer)
+            && submitState.userAnswer !== baseline?.userAnswer;
+          if (recoveredUserCountIncreased || recoveredLastUserChanged) {
+            submitConfirmed = true;
+            break;
+          }
+          if (submitState?.uiInterruption?.kind === "too-many-requests") {
+            await dismissChatGptTooManyRequestsInterruption(target, submitState, task.taskId, "send acknowledgement recovery");
+            continue;
+          }
+          if (submitState?.generating) break;
+        }
+        if (submitConfirmed) break;
+        const provisionalAfterInterruption = /^https:\/\/chatgpt\.com\/(?:g\/g-p-[A-Za-z0-9_-]+\/)?c\/WEB:[A-Za-z0-9-]+\/?$/i
+          .test(String(submitState?.url ?? ""));
+        if (submitState?.generating || provisionalAfterInterruption) {
+          acceptedTransientObserved = true;
+          continue;
+        }
+        const promptStillOwnedByComposer = persistedConversationTextMatches(submitState?.composerDraftText, prompt);
+        if (promptStillOwnedByComposer && dismissibleUiSendRetries < DISMISSIBLE_UI_SEND_RETRY_LIMIT) {
+          const retrySend = await evaluate(target, `(() => {
+            const visible = (element) => {
+              if (!element) return false;
+              const style = getComputedStyle(element);
+              const box = element.getBoundingClientRect();
+              return style.display !== "none" && style.visibility !== "hidden" && box.width > 0 && box.height > 0;
+            };
+            const selectors = ${JSON.stringify(CHATGPT_SURFACE_LOCATORS.sendButton)};
+            const send = selectors.map((selector) => document.querySelector(selector)).find(visible);
+            if (!send || send.disabled || send.getAttribute('aria-disabled') === 'true') return null;
+            const box = send.getBoundingClientRect();
+            return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+          })()`, 15_000, "dismissible interruption send retry verification");
+          if (retrySend) {
+            dismissibleUiSendRetries += 1;
+            await dispatchTrustedClick(target, retrySend);
+            bridgeLastActivity = `Task ${task.taskId}: Too many requests UI dismissed; retried the same committed send plan (${dismissibleUiSendRetries}/${DISMISSIBLE_UI_SEND_RETRY_LIMIT})`;
+          }
+        }
+        continue;
       }
       if (submitState?.errorKind === "account-rate-limited") {
         // The durable submit plan is written before the click to close the
@@ -6121,6 +6748,13 @@ async function executeAutomaticTask(task) {
       );
     }
     const submittedUserTurnId = String(submitState?.lastUserTurnId ?? "");
+    if (task.xhighSeedConversationUrl && !task.reuseTabNonce && submittedUserTurnId !== "conversation-turn-1") {
+      throw new BridgeExecutionError(
+        "xhigh-root-context-leak",
+        `Seeded XHigh root appended to an existing conversation instead of creating a fresh turn-1 conversation: ${submittedUserTurnId || "missing turn id"}.`,
+        true
+      );
+    }
     if (!submittedTurnAcknowledgesPrompt(submitState, baseline, prompt)) {
       throw new BridgeExecutionError(
         "composer-submit-unconfirmed",
@@ -6129,6 +6763,10 @@ async function executeAutomaticTask(task) {
       );
     }
     await transitionAutomaticTaskSubmission(submissionIdentity, "submitted", {
+      conversationUrl: submitState?.url,
+      userTurnId: submittedUserTurnId
+    });
+    await recordAutomaticTaskProgress(task, "submitted", {
       conversationUrl: submitState?.url,
       userTurnId: submittedUserTurnId
     });
@@ -6153,6 +6791,10 @@ async function executeAutomaticTask(task) {
     if (boundConversationUrl) {
       assertAssignedProjectConversation(task, boundConversationUrl);
       await transitionAutomaticTaskSubmission(submissionIdentity, "conversation_bound", {
+        conversationUrl: boundConversationUrl,
+        userTurnId: submittedUserTurnId
+      });
+      await recordAutomaticTaskProgress(task, "conversation_bound", {
         conversationUrl: boundConversationUrl,
         userTurnId: submittedUserTurnId
       });
@@ -6184,6 +6826,8 @@ async function executeAutomaticTask(task) {
     let observedGenerating = Boolean(submitState?.generating);
     let stableAnswer = "";
     let stablePolls = 0;
+    let staleStopAnswer = "";
+    let staleStopPolls = 0;
     // Plain ask answers are complete chat results even when no file was generated.
     // Their artifact manifest is optional; strict artifact-producing routes still
     // wait for the declared manifest before accepting a completed answer.
@@ -6205,7 +6849,7 @@ async function executeAutomaticTask(task) {
       await new Promise((resolve) => setTimeout(resolve, 2_000));
       let answerState;
       try {
-        answerState = await evaluate(target, ANSWER_STATE_PROBE);
+        answerState = await answerStateWithUiInterruptionRecovery(target, task.taskId, "answer monitoring");
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (!/No tab with (?:given )?id/i.test(message)) throw error;
@@ -6222,7 +6866,7 @@ async function executeAutomaticTask(task) {
         tab = await reopenSubmittedTaskConversation(task, boundConversationUrl);
         target.tabId = tab.id;
         attached = true;
-        answerState = await evaluate(target, ANSWER_STATE_PROBE);
+        answerState = await answerStateWithUiInterruptionRecovery(target, task.taskId, "answer monitoring after tab reopen");
       }
       const observedCanonicalUrl = canonicalConversationUrl(answerState?.url);
       if (!boundConversationUrl && observedCanonicalUrl) {
@@ -6232,10 +6876,14 @@ async function executeAutomaticTask(task) {
           conversationUrl: boundConversationUrl,
           userTurnId: submittedUserTurnId
         });
+        await recordAutomaticTaskProgress(task, "conversation_bound", {
+          conversationUrl: boundConversationUrl,
+          userTurnId: submittedUserTurnId
+        });
         bridgeLastActivity = `Task ${task.taskId}: canonical conversation hydrated during answer monitoring`;
       } else if (boundConversationUrl && observedCanonicalUrl !== boundConversationUrl) {
         await restoreBoundTaskConversation(tab.id, target, boundConversationUrl);
-        answerState = await evaluate(target, ANSWER_STATE_PROBE);
+        answerState = await answerStateWithUiInterruptionRecovery(target, task.taskId, "answer monitoring after conversation restore");
       }
       if (answerState?.errorKind === "account-rate-limited") {
         const rateLimitError = new BridgeExecutionError(
@@ -6283,10 +6931,19 @@ async function executeAutomaticTask(task) {
       let taskAnswer = String(taskPair?.assistant?.text ?? "");
       let taskAssistantIsLatest = Boolean(taskPair?.assistant?.turnId)
         && taskPair.assistant.turnId === answerState?.lastAssistantTurnId;
-      let taskAnswerGenerating = taskAssistantIsLatest && Boolean(answerState?.generating);
       let taskAnswerComplete = Boolean(taskPair?.assistant?.answerComplete)
         || (taskAssistantIsLatest && Boolean(answerState?.answerComplete));
       let hasNewAnswer = Boolean(taskPair?.assistant) && Boolean(taskAnswer);
+      const staleStopCandidate = staleStopCompletionEvidence(answerState, taskAnswer, taskAnswerComplete);
+      if (staleStopCandidate) {
+        staleStopPolls = taskAnswer === staleStopAnswer ? staleStopPolls + 1 : 1;
+        staleStopAnswer = taskAnswer;
+      } else {
+        staleStopPolls = 0;
+        staleStopAnswer = "";
+      }
+      const staleStopSettled = staleStopPolls >= 8;
+      let taskAnswerGenerating = taskAssistantIsLatest && Boolean(answerState?.generating) && !staleStopSettled;
       // Treat actual task-bound state changes as progress. A live extension worker or a
       // permanently visible Stop button alone is not progress: those used to hide a frozen
       // Pro page until the full task timeout elapsed.
@@ -6323,7 +6980,7 @@ async function executeAutomaticTask(task) {
         && !answerState?.generating
         && (!hasNewAnswer || incompleteCompletedAnswer)
         && Boolean(canonicalConversationUrl(answerState?.url))
-        && persistedConversationTextMatches(answerState?.userAnswer, prompt);
+        && Boolean(findConversationTaskTurn(answerState?.conversationTurns, prompt, undefined, submittedUserTurnId)?.user);
       if (hiddenCompletedAnswer) {
         if (!hiddenAnswerSince) hiddenAnswerSince = Date.now();
         const reloadDue = Date.now() - hiddenAnswerSince >= 10_000
@@ -6345,7 +7002,7 @@ async function executeAutomaticTask(task) {
           taskAnswer = String(taskPair?.assistant?.text ?? "");
           taskAssistantIsLatest = Boolean(taskPair?.assistant?.turnId)
             && taskPair.assistant.turnId === answerState?.lastAssistantTurnId;
-          taskAnswerGenerating = taskAssistantIsLatest && Boolean(answerState?.generating);
+          taskAnswerGenerating = taskAssistantIsLatest && Boolean(answerState?.generating) && !staleStopSettled;
           taskAnswerComplete = Boolean(taskPair?.assistant?.answerComplete)
             || (taskAssistantIsLatest && Boolean(answerState?.answerComplete));
           hasNewAnswer = Boolean(taskPair?.assistant) && Boolean(taskAnswer);
@@ -6365,6 +7022,18 @@ async function executeAutomaticTask(task) {
           await new Promise((resolve) => setTimeout(resolve, 1_000));
           continue;
         }
+        if (
+          recoveryStillNeeded
+          && hiddenAnswerReloads >= COMPLETED_ANSWER_RECOVERY_MAX_RELOADS
+          && toolContinuationOnlyTurn(answerState, submittedUserTurnId)
+        ) {
+          await captureTaskSnapshot(target, task, "tool-continuation-stalled", answerState).catch(() => undefined);
+          throw new BridgeExecutionError(
+            "tool-continuation-stalled",
+            "Submitted task completed one or more tool calls but produced no final assistant answer after bounded canonical conversation recovery.",
+            true
+          );
+        }
       } else {
         hiddenAnswerSince = 0;
       }
@@ -6373,7 +7042,7 @@ async function executeAutomaticTask(task) {
       // generation is active, even when that turn is momentarily not "latest".
       if (
         hasNewAnswer
-        && !Boolean(answerState?.generating)
+        && (!Boolean(answerState?.generating) || staleStopSettled)
         && !taskAnswerGenerating
         && taskAnswerComplete
         && (!artifactManifestRequired || hasCompleteGeneratedArtifactManifest(taskAnswer))
@@ -6404,7 +7073,12 @@ async function executeAutomaticTask(task) {
           const settledAnswer = String(settledPair?.assistant?.text ?? "");
           const settledAssistantIsLatest = Boolean(settledPair?.assistant?.turnId)
             && settledPair.assistant.turnId === settledState?.lastAssistantTurnId;
-          const settledPageGenerating = Boolean(settledState?.generating);
+          const settledComplete = Boolean(settledPair?.assistant?.answerComplete)
+            || (settledAssistantIsLatest && Boolean(settledState?.answerComplete));
+          const settledStaleStop = staleStopSettled
+            && settledAnswer === stableAnswer
+            && staleStopCompletionEvidence(settledState, settledAnswer, settledComplete);
+          const settledPageGenerating = Boolean(settledState?.generating) && !settledStaleStop;
           const settledGenerating = settledAssistantIsLatest && settledPageGenerating;
           if (
             settledPageGenerating
@@ -6480,8 +7154,7 @@ async function executeAutomaticTask(task) {
           // boundary here.  The picker can disappear after completion; retain
           // task-bound submission, generating, and completion probes rather
           // than reducing the verdict to the final picker read alone.
-          const selectedExtraHigh = /(?:extra\s+high|xhigh|x-high|heavy)/i
-            .test(String(routeSignals ?? ""));
+          const selectedExtraHigh = xhighModelEvidence(routeSignals);
           if (
             activityRequirement === "thinking-evidence"
             && task.modelProfile === "chatgpt-thinking-max"
@@ -6634,7 +7307,7 @@ async function executeAutomaticTask(task) {
     if (preSubmitSnapshotTimer) clearInterval(preSubmitSnapshotTimer);
     if (attached && !submitted) {
       await withOperationTimeout(
-        clearStaleWebAiConnectorDraft(target, taskBoundPrompt(task)),
+        clearStaleWebAiConnectorDraft(target, taskBoundPrompt(task), task?.requiredApp),
         5_000,
         "stale draft cleanup"
       ).catch(() => undefined);
@@ -6856,13 +7529,13 @@ function boundedInspectionTurns(turns) {
   // staged separately on D:, so keep this envelope comfortably below the native-host *field*
   // limit. 48KB was safe for a frame but not for one `answer` field once JSON escaping and the
   // surrounding completion payload were included.
-  let remainingCharacters = 1_000;
+  let remainingCharacters = 16_000;
   // A long project conversation can contain hundreds of turns. Even empty per-turn metadata
   // exceeds native messaging's per-field ceiling, so retain only the current tail needed to bind
   // the most recent user/assistant pair.
   return Array.from(turns ?? []).slice(-4).map((turn) => {
     const source = String(turn?.text ?? "");
-    const take = Math.max(0, Math.min(500, remainingCharacters));
+    const take = Math.max(0, Math.min(12_000, remainingCharacters));
     const text = source.slice(0, take);
     remainingCharacters -= text.length;
     return {
@@ -7094,6 +7767,143 @@ async function executeReadOnlyConversationInspectionImpl(task) {
       );
     }
 
+
+    if (task?.prompt === READ_ONLY_XHIGH_PROJECT_ROOT_PROBE) {
+      const seedModel = await readSelectedTaskModel(target, "chatgpt-thinking-max");
+      if (!seedModel || !xhighModelEvidence(seedModel)) {
+        throw new BridgeExecutionError("xhigh-seed-not-verified", `Seed conversation is not explicit XHigh: ${seedModel || "unavailable"}`, false);
+      }
+      const projectLink = await evaluate(target, `(() => {
+        const visible = (element) => {
+          if (!element) return false;
+          const style = getComputedStyle(element);
+          const box = element.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
+        };
+        const links = Array.from(document.querySelectorAll('a[href]')).filter(visible);
+        const entry = links.find((item) => /open .*project/i.test(item.getAttribute('aria-label') || '') && /\\/project(?:$|[?#])/.test(item.href))
+          || links.find((item) => /\\/g\\/g-p-[^/]+\\/project(?:$|[?#])/.test(item.href));
+        if (!entry) return null;
+        const box = entry.getBoundingClientRect();
+        return { href: entry.href, text: (entry.textContent || '').trim().replace(/\\s+/g, ' ').slice(0,160), point: { x: box.left + box.width/2, y: box.top + box.height/2 } };
+      })()`);
+      if (!projectLink?.point) {
+        throw new BridgeExecutionError("xhigh-project-link-missing", "Seed conversation exposed no visible project-home link.", false);
+      }
+      await chrome.storage.local.set({
+        [XHIGH_SEED_BINDING_KEY]: {
+          schemaVersion: 1,
+          conversationUrl,
+          projectUrl: projectLink.href,
+          projectName: String(projectLink.text ?? '').trim() || 'Research',
+          modelText: seedModel,
+          verifiedAt: new Date().toISOString()
+        }
+      });
+      await dispatchTrustedClick(target, projectLink.point);
+      const navigationDeadline = Date.now() + 20_000;
+      let rootState;
+      while (Date.now() < navigationDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        rootState = await evaluate(target, `(() => {
+          const visible = (element) => {
+            if (!element) return false;
+            const style = getComputedStyle(element);
+            const box = element.getBoundingClientRect();
+            return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
+          };
+          const composer = [document.querySelector('#prompt-textarea'), document.querySelector('[data-testid="composer"] [contenteditable="true"]')].find(visible);
+          const userCount = Array.from(document.querySelectorAll('[data-message-author-role="user"]')).filter(visible).length;
+          const assistantCount = Array.from(document.querySelectorAll('[data-message-author-role="assistant"]')).filter(visible).length;
+          const controls = [...new Set([
+            ...document.querySelectorAll('button.__composer-pill[aria-haspopup="menu"]'),
+            ...document.querySelectorAll('[data-testid="model-switcher-dropdown-button"]'),
+            ...document.querySelectorAll('button[aria-label*="Model"][aria-haspopup], button[aria-label*="model"][aria-haspopup]')
+          ])].filter(visible).map((entry) => ({
+            text: (entry.textContent || '').trim().replace(/\\s+/g, ' ').slice(0,160),
+            ariaLabel: (entry.getAttribute('aria-label') || '').slice(0,240),
+            testId: entry.getAttribute('data-testid')
+          }));
+          const navigationControls = Array.from(document.querySelectorAll('a[href],button,[role="button"]')).filter(visible)
+            .map((entry) => ({
+              text: (entry.textContent || '').trim().replace(/\\s+/g, ' ').slice(0,160),
+              ariaLabel: (entry.getAttribute('aria-label') || '').slice(0,240),
+              testId: entry.getAttribute('data-testid') || '',
+              href: (entry.getAttribute('href') || '').slice(0,512)
+            }))
+            .filter((entry) => /new chat|new conversation|project|research/i.test(entry.text + ' ' + entry.ariaLabel))
+            .slice(0,40);
+          return { url: location.href, readyState: document.readyState, composerReady: Boolean(composer), userCount, assistantCount, modelControls: controls, navigationControls };
+        })()`);
+        if (/\/g\/g-p-[^/]+\/project(?:$|[?#])/.test(String(rootState?.url ?? '')) && rootState?.readyState === 'complete' && rootState?.composerReady) break;
+      }
+      const rootModel = await readSelectedTaskModel(target, "chatgpt-thinking-max");
+      const newChat = await evaluate(target, `(() => {
+        const visible = (element) => {
+          if (!element) return false;
+          const style = getComputedStyle(element);
+          const box = element.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
+        };
+        const entries = Array.from(document.querySelectorAll('a[href],button,[role="button"]')).filter(visible);
+        const item = entries.find((entry) => entry.getAttribute('data-testid') === 'create-new-chat-button')
+          || entries.find((entry) => /^New chat$/i.test((entry.getAttribute('aria-label') || '').trim()))
+          || entries.find((entry) => /^New chat(?:CtrlShiftO)?$/i.test((entry.textContent || '').trim().replace(/\\s+/g, ' ')));
+        if (!item) return null;
+        const box = item.getBoundingClientRect();
+        return { point: { x: box.left + box.width / 2, y: box.top + box.height / 2 } };
+      })()`);
+      let blankState = null;
+      let blankModel = null;
+      if (newChat?.point) {
+        await dispatchTrustedClick(target, newChat.point);
+        const blankDeadline = Date.now() + 20_000;
+        while (Date.now() < blankDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          blankState = await evaluate(target, `(() => {
+            const visible = (element) => {
+              if (!element) return false;
+              const style = getComputedStyle(element);
+              const box = element.getBoundingClientRect();
+              return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
+            };
+            const composer = [document.querySelector('#prompt-textarea'), document.querySelector('[data-testid="composer"] [contenteditable="true"]')].find(visible);
+            return {
+              url: location.href,
+              readyState: document.readyState,
+              composerReady: Boolean(composer),
+              userCount: Array.from(document.querySelectorAll('[data-message-author-role="user"]')).filter(visible).length,
+              assistantCount: Array.from(document.querySelectorAll('[data-message-author-role="assistant"]')).filter(visible).length
+            };
+          })()`);
+          if (blankState?.readyState === 'complete' && blankState?.composerReady && !canonicalConversationUrl(blankState?.url ?? '')) break;
+        }
+        blankModel = await waitForSelectedTaskModel(target, "chatgpt-thinking-max", 10);
+      }
+      const payload = {
+        schemaVersion: 1, readOnly: true, submitted: false, kind: 'xhigh-project-root-inheritance',
+        seedUrl: conversationUrl, seedModel, projectUrl: String(rootState?.url ?? ''),
+        projectLink: projectLink.href, rootModel: rootModel ?? null,
+        rootXHighVerified: Boolean(rootModel && xhighModelEvidence(rootModel)),
+        rootUserCount: Number(rootState?.userCount ?? -1), rootAssistantCount: Number(rootState?.assistantCount ?? -1),
+        rootModelControls: Array.from(rootState?.modelControls ?? []).slice(0,20),
+        rootNavigationControls: Array.from(rootState?.navigationControls ?? []).slice(0,40),
+        blankNewChatAvailable: Boolean(newChat?.point),
+        blankUrl: String(blankState?.url ?? ''),
+        blankModel: String(blankModel ?? ''),
+        blankXHighVerified: Boolean(blankModel && xhighModelEvidence(blankModel)),
+        blankUserCount: Number(blankState?.userCount ?? -1),
+        blankAssistantCount: Number(blankState?.assistantCount ?? -1)
+      };
+      return {
+        answer: JSON.stringify(payload),
+        modelText: String(rootModel ?? ''),
+        conversationUrl: conversationUrl, conversationTitle: String(answerState?.title ?? 'XHigh root inheritance probe'),
+        tabId: tab.id, taskTabOwned: tab.taskTabOwned, tabNonce: task.tabNonce,
+        activityVerified: false, activityLabel: 'read-only-xhigh-project-root-inheritance', activityDurationSeconds: null,
+        conversationVerified: true, conversationVerificationLabel: 'read-only-xhigh-project-root-inheritance-no-submit'
+      };
+    }
     const page = await evaluate(target, `(() => ({
       url: location.href,
       title: document.title,
@@ -7105,7 +7915,21 @@ async function executeReadOnlyConversationInspectionImpl(task) {
         text: (entry.textContent ?? '').trim().replace(/\\s+/g, ' ').slice(0, 160),
         ariaLabel: (entry.getAttribute('aria-label') ?? '').slice(0, 240),
         testId: entry.getAttribute('data-testid')
-      }))
+      })),
+      navigationControls: Array.from(document.querySelectorAll('a[href], button, [role="button"]'))
+        .filter((entry) => {
+          const style = getComputedStyle(entry);
+          const box = entry.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
+        })
+        .map((entry) => ({
+          text: (entry.textContent ?? '').trim().replace(/\\s+/g, ' ').slice(0, 160),
+          ariaLabel: (entry.getAttribute('aria-label') ?? '').slice(0, 240),
+          testId: entry.getAttribute('data-testid'),
+          href: (entry.getAttribute('href') ?? '').slice(0, 512)
+        }))
+        .filter((entry) => /new chat|new conversation|project|research/i.test(String(entry.text ?? '') + ' ' + String(entry.ariaLabel ?? '')))
+        .slice(0, 80)
     }))()`);
     const activity = await verifyTaskActivity(
       target,
@@ -7173,6 +7997,7 @@ async function executeReadOnlyConversationInspectionImpl(task) {
       url: canonicalReadOnlyInspectionUrl(page?.url) || conversationUrl,
       title: String(page?.title ?? "").slice(0, 512),
       modelControls: Array.from(page?.modelControls ?? []).slice(0, 20),
+      navigationControls: Array.from(page?.navigationControls ?? []).slice(0, 80),
       userCount: Number(answerState.userCount),
       assistantCount: Number(answerState.assistantCount),
       generating: Boolean(answerState.generating),

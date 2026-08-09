@@ -53,6 +53,12 @@ struct HostRequest {
     #[serde(default)]
     conversation_title: Option<String>,
     #[serde(default)]
+    progress_phase: Option<String>,
+    #[serde(default)]
+    prompt_sha256: Option<String>,
+    #[serde(default)]
+    user_turn_id: Option<String>,
+    #[serde(default)]
     assistant_turn_id: Option<String>,
     #[serde(default)]
     app_binding: Option<Value>,
@@ -311,6 +317,14 @@ fn handle_frame(frame: &[u8]) -> Vec<u8> {
                     Err(error) => (Some(error), None),
                 }
             }
+            "record-extension-task-progress" => {
+                match extension_bridge_root()
+                    .and_then(|root| record_extension_task_progress(&root, &request))
+                {
+                    Ok(result) => (None, Some(result)),
+                    Err(error) => (Some(error), None),
+                }
+            }
             "enroll-extension-worker" => {
                 match extension_bridge_root()
                     .and_then(|root| enroll_extension_worker(&root, &request))
@@ -474,6 +488,20 @@ fn valid_chatgpt_project_url(value: &str) -> bool {
     Regex::new(r"^https://chatgpt\.com/g/g-p-[A-Za-z0-9_-]+/project/?$")
         .expect("static ChatGPT project URL regex")
         .is_match(value)
+}
+
+fn valid_chatgpt_conversation_url(value: &str) -> bool {
+    Regex::new(r"^https://chatgpt\.com/(?:g/g-p-[A-Za-z0-9_-]+/)?c/[A-Za-z0-9-]+/?$")
+        .expect("static ChatGPT conversation URL regex")
+        .is_match(value)
+}
+
+fn valid_user_turn_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.'))
 }
 
 fn bridge_error(code: &'static str, message: impl Into<String>) -> HostError {
@@ -1683,6 +1711,131 @@ fn require_claimed_worker(
     Ok(worker)
 }
 
+fn record_extension_task_progress(root: &Path, request: &HostRequest) -> Result<Value, HostError> {
+    let task_id = request
+        .task_id
+        .as_deref()
+        .filter(|value| valid_task_id(value))
+        .ok_or_else(|| bridge_error("bridge-progress-invalid", "taskId is missing or invalid"))?;
+    let nonce = request
+        .nonce
+        .as_deref()
+        .filter(|value| valid_nonce(value))
+        .ok_or_else(|| bridge_error("bridge-progress-invalid", "nonce is missing or invalid"))?;
+    let claimed_path = root.join("claimed").join(format!("{task_id}.json"));
+    let task = read_bridge_task(&claimed_path)?;
+    if task.task_id != task_id || task.nonce != nonce {
+        return Err(bridge_error(
+            "bridge-correlation-failed",
+            "extension progress does not match the claimed task",
+        ));
+    }
+    let worker = require_claimed_worker(root, request, task_id, nonce)?;
+    let phase = request
+        .progress_phase
+        .as_deref()
+        .filter(|value| matches!(*value, "submitted" | "conversation_bound"))
+        .ok_or_else(|| {
+            bridge_error(
+                "bridge-progress-invalid",
+                "progressPhase must be submitted or conversation_bound",
+            )
+        })?;
+    let prompt_sha256 = request
+        .prompt_sha256
+        .as_deref()
+        .filter(|value| valid_sha256(value))
+        .ok_or_else(|| {
+            bridge_error(
+                "bridge-progress-invalid",
+                "promptSha256 is missing or invalid",
+            )
+        })?;
+    let user_turn_id = request
+        .user_turn_id
+        .as_deref()
+        .filter(|value| valid_user_turn_id(value))
+        .ok_or_else(|| {
+            bridge_error(
+                "bridge-progress-invalid",
+                "userTurnId is missing or invalid",
+            )
+        })?;
+    let conversation_url = request
+        .conversation_url
+        .as_deref()
+        .filter(|value| !value.is_empty() && value.len() <= 2048);
+    if phase == "conversation_bound"
+        && !conversation_url.is_some_and(valid_chatgpt_conversation_url)
+    {
+        return Err(bridge_error(
+            "bridge-progress-invalid",
+            "conversation_bound requires a canonical ChatGPT conversation URL",
+        ));
+    }
+
+    let progress_path = root.join("progress").join(format!("{task_id}.json"));
+    if let Ok(raw) = fs::read(&progress_path) {
+        let prior: Value = serde_json::from_slice(&raw).map_err(|_| {
+            bridge_error(
+                "bridge-progress-invalid",
+                "existing extension progress receipt is invalid",
+            )
+        })?;
+        if prior.get("taskId").and_then(Value::as_str) != Some(task_id)
+            || prior.get("nonce").and_then(Value::as_str) != Some(nonce)
+            || prior.get("promptSha256").and_then(Value::as_str) != Some(prompt_sha256)
+            || prior.get("userTurnId").and_then(Value::as_str) != Some(user_turn_id)
+        {
+            return Err(bridge_error(
+                "bridge-progress-conflict",
+                "extension progress receipt conflicts with the durable task identity",
+            ));
+        }
+        let prior_phase = prior.get("phase").and_then(Value::as_str).unwrap_or("");
+        let prior_rank = if prior_phase == "conversation_bound" {
+            2
+        } else if prior_phase == "submitted" {
+            1
+        } else {
+            0
+        };
+        let next_rank = if phase == "conversation_bound" { 2 } else { 1 };
+        if next_rank < prior_rank {
+            return Ok(json!({ "progress": prior, "outcome": "already-advanced" }));
+        }
+        if next_rank == prior_rank {
+            let prior_url = prior
+                .get("conversationUrl")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let next_url = conversation_url.unwrap_or("");
+            if !next_url.is_empty() && !prior_url.is_empty() && next_url != prior_url {
+                return Err(bridge_error(
+                    "bridge-progress-conflict",
+                    "extension progress receipt changed conversation identity within one phase",
+                ));
+            }
+            return Ok(json!({ "progress": prior, "outcome": "idempotent" }));
+        }
+    }
+
+    let receipt = json!({
+        "schemaVersion": 1,
+        "taskId": task_id,
+        "nonce": nonce,
+        "phase": phase,
+        "promptSha256": prompt_sha256,
+        "userTurnId": user_turn_id,
+        "conversationUrl": conversation_url.unwrap_or(""),
+        "capturedAt": request.captured_at.as_deref().unwrap_or(""),
+        "workerId": worker.worker_id,
+        "profileDirectory": worker.profile_directory,
+    });
+    write_json_atomic(&progress_path, &receipt)?;
+    Ok(json!({ "progress": receipt, "outcome": "recorded" }))
+}
+
 fn bounded_optional(value: &Option<String>, max: usize) -> Result<Option<String>, HostError> {
     match value {
         Some(value) if value.len() > max => Err(bridge_error(
@@ -2182,7 +2335,7 @@ mod tests {
 
     fn test_worker() -> BridgeWorkerIdentity {
         BridgeWorkerIdentity {
-            worker_id: "worker-profile-19".to_string(),
+            worker_id: "worker-profile-test".to_string(),
             profile_directory: "Profile Test".to_string(),
             extension_version: "0.11.0".to_string(),
             surface_version: "chatgpt-test.1".to_string(),
@@ -2202,6 +2355,9 @@ mod tests {
             model_text: None,
             conversation_url: None,
             conversation_title: None,
+            progress_phase: None,
+            prompt_sha256: None,
+            user_turn_id: None,
             assistant_turn_id: None,
             app_binding: None,
             error_kind: None,
@@ -2514,11 +2670,11 @@ mod tests {
         assert!(result["task"].is_null());
         let heartbeat: Value =
             serde_json::from_slice(&fs::read(root.join("worker-heartbeat.json")).unwrap()).unwrap();
-        assert_eq!(heartbeat["workerId"], "worker-profile-19");
+        assert_eq!(heartbeat["workerId"], "worker-profile-test");
         assert_eq!(heartbeat["profileDirectory"], "Profile Test");
         assert_eq!(heartbeat["extensionVersion"], "0.11.0");
         assert!(heartbeat["observedAt"].as_str().is_some());
-        assert!(registered_worker_heartbeat_path(&root, "worker-profile-19").exists());
+        assert!(registered_worker_heartbeat_path(&root, "worker-profile-test").exists());
 
         let mut stale_heartbeat = heartbeat;
         stale_heartbeat["observedAt"] = json!("1");
@@ -2560,7 +2716,7 @@ mod tests {
                 "keepOpen": true,
                 "createdAt": "2026-07-12T00:00:00Z",
                 "timeoutSeconds": 60
-                ,"requiredWorkerId": "worker-profile-19"
+                ,"requiredWorkerId": "worker-profile-test"
                 ,"requiredProfileDirectory": "Profile Test"
             }))
             .unwrap(),
@@ -2573,6 +2729,56 @@ mod tests {
         assert_eq!(claimed["task"]["activityRequirement"], "pro-thinking");
         assert!(!pending.exists());
         assert!(root.join("claimed").join("task-test.json").exists());
+
+        let prompt_sha = "a".repeat(64);
+        let mut progress = test_request("record-extension-task-progress");
+        progress.task_id = Some("task-test".to_string());
+        progress.nonce = Some("nonce-1".to_string());
+        progress.progress_phase = Some("submitted".to_string());
+        progress.prompt_sha256 = Some(prompt_sha.clone());
+        progress.user_turn_id = Some("conversation-turn-1".to_string());
+        progress.conversation_url =
+            Some("https://chatgpt.com/g/g-p-6a61a6e1006081918ed8a828f7691564/project".to_string());
+        progress.captured_at = Some("2026-07-12T00:00:01Z".to_string());
+        let submitted_progress = record_extension_task_progress(&root, &progress).unwrap();
+        assert_eq!(submitted_progress["progress"]["phase"], "submitted");
+        assert_eq!(
+            submitted_progress["progress"]["userTurnId"],
+            "conversation-turn-1"
+        );
+
+        let mut invalid_bound = progress;
+        invalid_bound.progress_phase = Some("conversation_bound".to_string());
+        invalid_bound.conversation_url = Some("https://chatgpt.com/".to_string());
+        let invalid = record_extension_task_progress(&root, &invalid_bound).unwrap_err();
+        assert_eq!(invalid.code, "bridge-progress-invalid");
+
+        invalid_bound.conversation_url = Some(
+            "https://chatgpt.com/g/g-p-6a61a6e1006081918ed8a828f7691564/c/abc-123".to_string(),
+        );
+        invalid_bound.captured_at = Some("2026-07-12T00:00:02Z".to_string());
+        let bound_progress = record_extension_task_progress(&root, &invalid_bound).unwrap();
+        assert_eq!(bound_progress["progress"]["phase"], "conversation_bound");
+        assert_eq!(
+            bound_progress["progress"]["conversationUrl"],
+            "https://chatgpt.com/g/g-p-6a61a6e1006081918ed8a828f7691564/c/abc-123"
+        );
+        let persisted_progress: Value = serde_json::from_slice(
+            &fs::read(root.join("progress").join("task-test.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(persisted_progress["phase"], "conversation_bound");
+
+        let mut regression = invalid_bound;
+        regression.progress_phase = Some("submitted".to_string());
+        regression.conversation_url = Some("https://chatgpt.com/".to_string());
+        let regression_result = record_extension_task_progress(&root, &regression).unwrap();
+        assert_eq!(regression_result["outcome"], "already-advanced");
+
+        let mut conflict = regression;
+        conflict.user_turn_id = Some("conversation-turn-999".to_string());
+        let conflict_error = record_extension_task_progress(&root, &conflict).unwrap_err();
+        assert_eq!(conflict_error.code, "bridge-progress-conflict");
 
         // An MV3 service-worker restart loses the extension's in-memory pool,
         // not this native claim. The same enrolled worker must receive the
@@ -2687,7 +2893,7 @@ mod tests {
                 "keepOpen": true,
                 "createdAt": "2026-07-19T00:00:00Z",
                 "timeoutSeconds": 60,
-                "requiredWorkerId": "worker-profile-19",
+                "requiredWorkerId": "worker-profile-test",
                 "requiredProfileDirectory": "Profile Test"
             }))
             .unwrap(),
@@ -2795,7 +3001,7 @@ mod tests {
                 "keepOpen": true,
                 "createdAt": "2026-08-01T00:00:00Z",
                 "timeoutSeconds": 60,
-                "requiredWorkerId": "worker-profile-19",
+                "requiredWorkerId": "worker-profile-test",
                 "requiredProfileDirectory": "Profile Test"
             }))
             .unwrap(),
@@ -2840,7 +3046,7 @@ mod tests {
                 "keepOpen": true,
                 "createdAt": "2026-07-14T00:00:00Z",
                 "timeoutSeconds": 60
-                ,"requiredWorkerId": "worker-profile-19"
+                ,"requiredWorkerId": "worker-profile-test"
                 ,"requiredProfileDirectory": "Profile Test"
             }))
             .unwrap(),
@@ -2854,7 +3060,7 @@ mod tests {
                 "schemaVersion": 1,
                 "taskId": "task-snapshot",
                 "nonce": "nonce-snapshot",
-                "workerId": "worker-profile-19",
+                "workerId": "worker-profile-test",
                 "profileDirectory": "Profile Test",
                 "extensionVersion": "0.11.0",
                 "claimedAt": "2026-07-14T23:29:59Z"
@@ -2914,7 +3120,7 @@ mod tests {
                     "keepOpen": true,
                     "createdAt": "2026-07-13T00:00:00Z",
                     "timeoutSeconds": 60
-                    ,"requiredWorkerId": "worker-profile-19"
+                    ,"requiredWorkerId": "worker-profile-test"
                     ,"requiredProfileDirectory": "Profile Test"
                 }))
                 .unwrap(),
@@ -2980,7 +3186,7 @@ fn clipboard_swap(request: &HostRequest) -> Result<Value, HostError> {
         .filter(|value| !value.is_empty() && value.len() <= 4096)
         .ok_or_else(|| bridge_error("clipboard-invalid-request", "clipboardText is required"))?;
     let mut clipboard = arboard::Clipboard::new()
-        .map_err(|error| bridge_error("clipboard-unavailable", &error.to_string()))?;
+        .map_err(|error| bridge_error("clipboard-unavailable", error.to_string()))?;
     let snapshot = match clipboard.get_image() {
         Ok(image) => ClipboardSnapshot::Image {
             width: image.width,
@@ -2994,7 +3200,7 @@ fn clipboard_swap(request: &HostRequest) -> Result<Value, HostError> {
     };
     clipboard
         .set_text(text.to_string())
-        .map_err(|error| bridge_error("clipboard-write-failed", &error.to_string()))?;
+        .map_err(|error| bridge_error("clipboard-write-failed", error.to_string()))?;
     clipboard_snapshots()
         .lock()
         .map_err(|_| {
@@ -3039,7 +3245,7 @@ fn clipboard_restore(request: &HostRequest) -> Result<Value, HostError> {
             )
         })?;
     let mut clipboard = arboard::Clipboard::new()
-        .map_err(|error| bridge_error("clipboard-unavailable", &error.to_string()))?;
+        .map_err(|error| bridge_error("clipboard-unavailable", error.to_string()))?;
     match snapshot {
         ClipboardSnapshot::Image {
             width,
@@ -3053,7 +3259,7 @@ fn clipboard_restore(request: &HostRequest) -> Result<Value, HostError> {
         ClipboardSnapshot::Text(text) => clipboard.set_text(text),
         ClipboardSnapshot::Empty => clipboard.clear(),
     }
-    .map_err(|error| bridge_error("clipboard-restore-failed", &error.to_string()))?;
+    .map_err(|error| bridge_error("clipboard-restore-failed", error.to_string()))?;
     Ok(json!({ "restored": true }))
 }
 
@@ -3103,7 +3309,7 @@ fn clipboard_paste() -> Result<Value, HostError> {
     if sent != inputs.len() as u32 {
         return Err(bridge_error(
             "clipboard-paste-failed",
-            &format!(
+            format!(
                 "Windows SendInput accepted {sent} of {} keyboard events: {}",
                 inputs.len(),
                 io::Error::last_os_error()

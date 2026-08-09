@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import {
   defaultExtensionSubmissionTimeoutSeconds,
   extensionBridgeErrorKind,
   extensionAllowsSecretLikeUpload,
+  extensionRequiresConversationProgress,
   hasControlledExtraHighFallbackEvidence,
   hasVerifiedDirectExtraHighEvidence,
   hasStrictProActivityEvidence,
@@ -25,11 +27,12 @@ import {
   submissionSnapshotPromptMatches,
   validateExtensionTaskAttachments,
   validatedAppBinding,
+  verifiedExtensionTaskProgress,
   workerProjectRoute,
 } from "../src/extension-bridge.ts";
 import { RunnerError, type ChatGptTask } from "../src/types.ts";
 
-const TEST_WORKER_ID = "worker-profile-19";
+const TEST_WORKER_ID = "worker-profile-test";
 const TEST_PROFILE_DIRECTORY = "Profile Test";
 
 test("a rejected rate-limited send is retryable only before a user turn exists", () => {
@@ -53,7 +56,7 @@ test("a rejected rate-limited send is retryable only before a user turn exists",
 });
 
 
-test("typed required-App binding is normalized only for the exact assistant turn", () => {
+test("typed Example App App binding is normalized only for the exact assistant turn", () => {
   const task: ChatGptTask = {
     provider: "chatgpt",
     intent: "ask",
@@ -121,6 +124,24 @@ test("a pre-submit MV3 command detach is normalized for typed daemon retry", () 
   }), "extension-task-failed");
 });
 
+test("post-submit tool continuation stalls remain typed and non-retryable", () => {
+  assert.equal(extensionBridgeErrorKind({
+    submitted: true,
+    errorKind: "tool-continuation-stalled",
+    error: "tool calls completed without a final assistant answer",
+  }), "tool-continuation-stalled");
+  const error = new RunnerError(
+    "tool-continuation-stalled",
+    "tool calls completed without a final assistant answer",
+    "error",
+    { phase: "answer-wait", submitted: true },
+  );
+  const retry = error.retryContract(123);
+  assert.equal(retry.phase, "answer-wait");
+  assert.equal(retry.submitted, true);
+  assert.equal(retry.retryable, false);
+});
+
 test("a pre-submit chrome debugger collision is normalized for typed daemon retry", () => {
   assert.equal(extensionBridgeErrorKind({
     submitted: false,
@@ -132,6 +153,101 @@ test("a pre-submit chrome debugger collision is normalized for typed daemon retr
     errorKind: "extension-task-failed",
     error: "Another debugger is already attached to the tab with id: 551044636.",
   }), "extension-task-failed");
+});
+
+test("runner exposes prompt_sent then conversation_created before terminal completion", async () => {
+  const root = await mkdtemp(join(tmpdir(), "webai-extension-conversation-gate-"));
+  const bridge = join(root, "bridge");
+  const outDir = join(root, "task-conversation-gate");
+  const previous = process.env.WEBAI_EXTENSION_BRIDGE_DIR;
+  process.env.WEBAI_EXTENSION_BRIDGE_DIR = bridge;
+  try {
+    await enrollTestWorker(bridge);
+    const task: ChatGptTask = {
+      provider: "chatgpt",
+      intent: "ask",
+      prompt: "Verify the real-time conversation creation gate.",
+      model: "chatgpt-thinking-max",
+      attachments: [],
+      timeout_minutes: 1,
+    };
+    const running = runChatGptExtensionTask(task, outDir);
+    const pending = join(bridge, "pending", "task-conversation-gate.json");
+    let request: Record<string, unknown> | undefined;
+    // The full runner/browser suite executes many filesystem-heavy tests in parallel. Give the
+    // synthetic runner enough wall-clock slack to publish its pending request before asserting;
+    // this remains far below the runner's real claim timeout and does not change production logic.
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      try { request = JSON.parse(await readFile(pending, { encoding: "utf8" })) as Record<string, unknown>; break; }
+      catch { await delay(20); }
+    }
+    assert.ok(request);
+    await mkdir(join(bridge, "claimed"), { recursive: true });
+    await rename(pending, join(bridge, "claimed", "task-conversation-gate.json"));
+    await mkdir(join(bridge, "claims"), { recursive: true });
+    await writeFile(join(bridge, "claims", "task-conversation-gate.json"), JSON.stringify({
+      schemaVersion: 1, taskId: request.taskId, nonce: request.nonce, workerId: TEST_WORKER_ID,
+      profileDirectory: TEST_PROFILE_DIRECTORY, extensionVersion: "0.11.0", claimedAt: "2026-07-15T00:00:01Z",
+    }));
+    await mkdir(join(bridge, "diagnostics"), { recursive: true });
+    await writeFile(join(bridge, "diagnostics", "task-conversation-gate-post-submit-test.json"), JSON.stringify({
+      schemaVersion: 1, taskId: request.taskId, nonce: request.nonce, phase: "post-submit",
+      capturedAt: "2026-07-15T00:00:02Z", pageUrl: "https://chatgpt.com/g/g-p-project/project",
+      pageTitle: "Submitted", pageState: { userCount: 1, userAnswer: request.prompt, generating: true },
+    }));
+    await writeTestConversationProgress(bridge, "task-conversation-gate", request, "submitted");
+
+    let submittedEventObserved = false;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      try {
+        const events = await readFile(join(outDir, "workflow-events.jsonl"), { encoding: "utf8" });
+        if (events.includes('"phase":"Submitted"')) { submittedEventObserved = true; break; }
+      } catch {}
+      await delay(20);
+    }
+    assert.equal(submittedEventObserved, true);
+    await delay(100);
+    const submittedStatus = JSON.parse(await readFile(join(outDir, "status.json"), { encoding: "utf8" })) as Record<string, unknown>;
+    assert.equal(submittedStatus.prompt_sent, true);
+    assert.equal(submittedStatus.conversation_created, false);
+    assert.equal(submittedStatus.conversation_gate, "prompt_sent");
+    assert.equal(submittedStatus.submitted_user_turn_id, "conversation-turn-1");
+    assert.equal(existsSync(join(bridge, "completed", "task-conversation-gate.json")), false);
+
+    await writeTestConversationProgress(bridge, "task-conversation-gate", request, "conversation_bound");
+    let boundEventObserved = false;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const events = await readFile(join(outDir, "workflow-events.jsonl"), { encoding: "utf8" });
+      if (events.includes('"phase":"ConversationBound"')) { boundEventObserved = true; break; }
+      await delay(20);
+    }
+    assert.equal(boundEventObserved, true);
+    await delay(100);
+    const boundStatus = JSON.parse(await readFile(join(outDir, "status.json"), { encoding: "utf8" })) as Record<string, unknown>;
+    assert.equal(boundStatus.conversation_gate, "conversation_bound");
+    assert.equal(boundStatus.conversation_url, "https://chatgpt.com/c/task-conversation-gate");
+    assert.equal(existsSync(join(bridge, "completed", "task-conversation-gate.json")), false);
+
+    await mkdir(join(bridge, "completed"), { recursive: true });
+    await writeFile(join(bridge, "completed", "task-conversation-gate.json"), JSON.stringify({
+      schemaVersion: 1, taskId: request.taskId, nonce: request.nonce, ok: true, submitted: true,
+      answer: "Gate passed.", modelText: "Extra High", conversationUrl: "https://chatgpt.com/c/task-conversation-gate",
+      conversationTitle: "Gate", tabId: 42, tabNonce: request.tabNonce, activityVerified: true,
+      activityLabel: "Thinking evidence; Worked for 11s", activityDurationSeconds: 11, conversationVerified: true,
+      conversationVerificationLabel: "conversation-reloaded-with-matching-user-and-assistant-turns",
+      requestedModelProfile: "chatgpt-thinking-max", effectiveModelProfile: "chatgpt-thinking-max", modelFallback: false,
+      workerId: TEST_WORKER_ID, profileDirectory: TEST_PROFILE_DIRECTORY, extensionVersion: "0.11.0",
+    }));
+    await running;
+    const terminal = JSON.parse(await readFile(join(outDir, "status.json"), { encoding: "utf8" })) as Record<string, unknown>;
+    assert.equal(terminal.conversation_gate, "terminal_verified");
+    assert.equal(terminal.conversation_created, true);
+    assert.equal(terminal.conversation_verified, true);
+  } finally {
+    if (previous === undefined) delete process.env.WEBAI_EXTENSION_BRIDGE_DIR;
+    else process.env.WEBAI_EXTENSION_BRIDGE_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("extension bridge honors the global secret-detection switch for uploads", () => {
@@ -328,10 +444,10 @@ test("root tasks rotate across fresh account workers and skip a cooling account"
   const bridge = await mkdtemp(join(tmpdir(), "webai-worker-pool-"));
   try {
     await registerPoolWorker(bridge, "worker-profile-17", "Profile 17");
-    await registerPoolWorker(bridge, "worker-profile-19", "Profile Test");
+    await registerPoolWorker(bridge, "worker-profile-test", "Profile Test");
     const first = await requiredWorkerContract(bridge, {});
     const second = await requiredWorkerContract(bridge, {});
-    assert.deepEqual(new Set([first.workerId, second.workerId]), new Set(["worker-profile-17", "worker-profile-19"]));
+    assert.deepEqual(new Set([first.workerId, second.workerId]), new Set(["worker-profile-17", "worker-profile-test"]));
 
     const cooling = join(bridge, "workers", first.workerId, "cooldown.json");
     await writeFile(cooling, JSON.stringify({ avoidUntilMs: Date.now() + 60_000 }));
@@ -346,11 +462,11 @@ test("account rate-limit bridge evidence quarantines an expired native cooldown"
   const bridge = await mkdtemp(join(tmpdir(), "webai-worker-account-rate-limit-"));
   try {
     await registerPoolWorker(bridge, "worker-profile-17", "Profile 17");
-    await registerPoolWorker(bridge, "worker-profile-19", "Profile Test");
-    await writeFile(join(bridge, "workers", "worker-profile-19", "cooldown.json"), JSON.stringify({
+    await registerPoolWorker(bridge, "worker-profile-test", "Profile Test");
+    await writeFile(join(bridge, "workers", "worker-profile-test", "cooldown.json"), JSON.stringify({
       avoidUntilMs: Date.now() - 1,
     }));
-    await writeFile(join(bridge, "workers", "worker-profile-19", "bridge-status.json"), JSON.stringify({
+    await writeFile(join(bridge, "workers", "worker-profile-test", "bridge-status.json"), JSON.stringify({
       state: {
         miniRouteCircuit: {
           streak: 1,
@@ -366,11 +482,44 @@ test("account rate-limit bridge evidence quarantines an expired native cooldown"
   }
 });
 
+test("legacy dismissible Too many requests evidence does not quarantine the worker", async () => {
+  const bridge = await mkdtemp(join(tmpdir(), "webai-worker-dismissible-rate-limit-"));
+  try {
+    await registerPoolWorker(bridge, "worker-profile-17", "Profile 17");
+    await registerPoolWorker(bridge, "worker-profile-test", "Profile Test");
+    const incidentAt = Date.now() - 1_000;
+    await writeFile(join(bridge, "workers", "worker-profile-17", "cooldown.json"), JSON.stringify({
+      avoidUntilMs: Date.now() + 120_000,
+      lastRateLimitAtMs: incidentAt - 10_000,
+      reason: "account-rate-limited",
+    }));
+    await writeFile(join(bridge, "workers", "worker-profile-test", "cooldown.json"), JSON.stringify({
+      avoidUntilMs: Date.now() + 60_000,
+      lastRateLimitAtMs: incidentAt + 2,
+      reason: "account-rate-limited",
+    }));
+    await writeFile(join(bridge, "workers", "worker-profile-test", "bridge-status.json"), JSON.stringify({
+      state: {
+        miniRouteCircuit: {
+          streak: 0,
+          lastMiniAtMs: incidentAt,
+          lastMiniEvidence: "account-rate-limited | Too many requests\nPlease wait a few minutes before trying again.\nGot it",
+        },
+      },
+    }));
+    const selected = await requiredWorkerContract(bridge, { model_profile: "chatgpt-thinking-max" });
+    assert.equal(selected.workerId, "worker-profile-test");
+    assert.equal(existsSync(join(bridge, "workers", "worker-profile-test", "cooldown.json")), false);
+  } finally {
+    await rm(bridge, { recursive: true, force: true });
+  }
+});
+
 test("worker routing allowlist prevents an enrolled alternate profile from receiving root tasks", async () => {
   const bridge = await mkdtemp(join(tmpdir(), "webai-worker-allowlist-"));
   try {
     await registerPoolWorker(bridge, "worker-profile-17", "Profile 17");
-    await registerPoolWorker(bridge, "worker-profile-19", "Profile Test");
+    await registerPoolWorker(bridge, "worker-profile-test", "Profile Test");
     await writeFile(join(bridge, "worker-routing-policy.json"), JSON.stringify({
       schemaVersion: 1,
       allowedWorkerIds: ["worker-profile-17"],
@@ -387,13 +536,13 @@ test("worker routing allowlist prevents an enrolled alternate profile from recei
 test("worker routing accepts a UTF-8 BOM policy written by Windows PowerShell", async () => {
   const bridge = await mkdtemp(join(tmpdir(), "webai-worker-policy-bom-"));
   try {
-    await registerPoolWorker(bridge, "worker-profile-19", "Profile Test");
+    await registerPoolWorker(bridge, "worker-profile-test", "Profile Test");
     await writeFile(join(bridge, "worker-routing-policy.json"), `\uFEFF${JSON.stringify({
       schemaVersion: 1,
-      allowedWorkerIds: ["worker-profile-19"],
+      allowedWorkerIds: ["worker-profile-test"],
     })}`);
     const selected = await requiredWorkerContract(bridge, { model_profile: "chatgpt-thinking-max" });
-    assert.equal(selected.workerId, "worker-profile-19");
+    assert.equal(selected.workerId, "worker-profile-test");
   } finally {
     await rm(bridge, { recursive: true, force: true });
   }
@@ -429,7 +578,7 @@ test("two equally capable idle account workers receive a five-five root-task spl
   const bridge = await mkdtemp(join(tmpdir(), "webai-worker-pool-equal-split-"));
   try {
     await registerPoolWorker(bridge, "worker-profile-17", "Profile 17");
-    await registerPoolWorker(bridge, "worker-profile-19", "Profile Test");
+    await registerPoolWorker(bridge, "worker-profile-test", "Profile Test");
 
     const assignments = await Promise.all(
       Array.from({ length: 10 }, () => requiredWorkerContract(bridge, { model_profile: "chatgpt-pro" })),
@@ -468,16 +617,16 @@ test("a fresh cooling worker beats a stale non-cooling worker so it can route XH
   const bridge = await mkdtemp(join(tmpdir(), "webai-worker-cooling-live-"));
   try {
     await registerPoolWorker(bridge, "worker-profile-17", "Profile 17");
-    await registerPoolWorker(bridge, "worker-profile-19", "Profile Test");
+    await registerPoolWorker(bridge, "worker-profile-test", "Profile Test");
     const stalePath = join(bridge, "workers", "worker-profile-17", "heartbeat.json");
     const stale = JSON.parse(await readFile(stalePath, "utf8"));
     stale.observedAt = String(Date.now() - 10 * 60_000);
     await writeFile(stalePath, JSON.stringify(stale));
-    await writeFile(join(bridge, "workers", "worker-profile-19", "cooldown.json"), JSON.stringify({
+    await writeFile(join(bridge, "workers", "worker-profile-test", "cooldown.json"), JSON.stringify({
       avoidUntilMs: Date.now() + 60_000,
     }));
     const selected = await requiredWorkerContract(bridge, { model_profile: "chatgpt-pro" });
-    assert.equal(selected.workerId, "worker-profile-19");
+    assert.equal(selected.workerId, "worker-profile-test");
   } finally {
     await rm(bridge, { recursive: true, force: true });
   }
@@ -507,7 +656,7 @@ test("worker load ignores completed and expired bridge claims", async () => {
   const bridge = await mkdtemp(join(tmpdir(), "webai-worker-pool-live-load-"));
   try {
     await registerPoolWorker(bridge, "worker-profile-17", "Profile 17");
-    await registerPoolWorker(bridge, "worker-profile-19", "Profile Test");
+    await registerPoolWorker(bridge, "worker-profile-test", "Profile Test");
     await mkdir(join(bridge, "claimed"), { recursive: true });
     await mkdir(join(bridge, "completed"), { recursive: true });
     await writeFile(join(bridge, "worker-selection.json"), JSON.stringify({
@@ -515,7 +664,7 @@ test("worker load ignores completed and expired bridge claims", async () => {
       lastWorkerId: "worker-profile-17",
     }));
     const oldClaim = {
-      requiredWorkerId: "worker-profile-19",
+      requiredWorkerId: "worker-profile-test",
       createdAt: new Date(Date.now() - 120_000).toISOString(),
       timeoutSeconds: 60,
     };
@@ -528,10 +677,10 @@ test("worker load ignores completed and expired bridge claims", async () => {
     }));
 
     const ignoresHistoricalLoad = await requiredWorkerContract(bridge, { model_profile: "chatgpt-pro" });
-    assert.equal(ignoresHistoricalLoad.workerId, "worker-profile-19");
+    assert.equal(ignoresHistoricalLoad.workerId, "worker-profile-test");
 
     await writeFile(join(bridge, "claimed", "active.json"), JSON.stringify({
-      requiredWorkerId: "worker-profile-19",
+      requiredWorkerId: "worker-profile-test",
       createdAt: new Date().toISOString(),
       timeoutSeconds: 60,
     }));
@@ -546,7 +695,7 @@ test("strict Pro negative capability expires after a bounded quarantine", async 
   const bridge = await mkdtemp(join(tmpdir(), "webai-worker-capabilities-"));
   try {
     await registerPoolWorker(bridge, "worker-profile-17", "Profile 17");
-    await registerPoolWorker(bridge, "worker-profile-19", "Profile Test");
+    await registerPoolWorker(bridge, "worker-profile-test", "Profile Test");
     await writeFile(join(bridge, "workers", "worker-profile-17", "capabilities.json"), JSON.stringify({
       schemaVersion: 1,
       workerId: "worker-profile-17",
@@ -556,14 +705,14 @@ test("strict Pro negative capability expires after a bounded quarantine", async 
       evidence: "Model submenu exposed only GPT-5.6 Sol",
     }));
     const pro = await requiredWorkerContract(bridge, { model_profile: "chatgpt-pro" });
-    assert.equal(pro.workerId, "worker-profile-19");
-    await writeFile(join(bridge, "workers", "worker-profile-19", "cooldown.json"), JSON.stringify({
+    assert.equal(pro.workerId, "worker-profile-test");
+    await writeFile(join(bridge, "workers", "worker-profile-test", "cooldown.json"), JSON.stringify({
       avoidUntilMs: Date.now() + 60_000,
     }));
     const thinking = await requiredWorkerContract(bridge, { model_profile: "chatgpt-thinking-max" });
     assert.equal(thinking.workerId, "worker-profile-17");
     const coolingProFallback = await requiredWorkerContract(bridge, { model_profile: "chatgpt-pro" });
-    assert.equal(coolingProFallback.workerId, "worker-profile-19");
+    assert.equal(coolingProFallback.workerId, "worker-profile-test");
     await writeFile(join(bridge, "workers", "worker-profile-17", "capabilities.json"), JSON.stringify({
       schemaVersion: 1,
       workerId: "worker-profile-17",
@@ -583,7 +732,7 @@ test("non-strict root tasks preserve the strict Pro account for Pro work", async
   const bridge = await mkdtemp(join(tmpdir(), "webai-worker-non-pro-preference-"));
   try {
     await registerPoolWorker(bridge, "worker-profile-17", "Profile 17");
-    await registerPoolWorker(bridge, "worker-profile-19", "Profile Test");
+    await registerPoolWorker(bridge, "worker-profile-test", "Profile Test");
     await writeFile(join(bridge, "workers", "worker-profile-17", "capabilities.json"), JSON.stringify({
       schemaVersion: 1,
       workerId: "worker-profile-17",
@@ -610,7 +759,7 @@ test("follow-ups inherit the exact parent account even while that account is coo
   const bridge = await mkdtemp(join(tmpdir(), "webai-worker-affinity-"));
   try {
     await registerPoolWorker(bridge, "worker-profile-17", "Profile 17");
-    await registerPoolWorker(bridge, "worker-profile-19", "Profile Test");
+    await registerPoolWorker(bridge, "worker-profile-test", "Profile Test");
     await mkdir(join(bridge, "claims"), { recursive: true });
     await writeFile(join(bridge, "claims", "parent-task.json"), JSON.stringify({
       schemaVersion: 1,
@@ -639,13 +788,13 @@ test("follow-ups recover account affinity from the parent's durable run receipt"
   const runs = await mkdtemp(join(tmpdir(), "webai-worker-durable-runs-"));
   try {
     await registerPoolWorker(bridge, "worker-profile-17", "Profile 17");
-    await registerPoolWorker(bridge, "worker-profile-19", "Profile Test");
+    await registerPoolWorker(bridge, "worker-profile-test", "Profile Test");
     await mkdir(join(runs, "parent-task"), { recursive: true });
     await writeFile(join(runs, "parent-task", "extension-claim.json"), JSON.stringify({
       schemaVersion: 1,
       taskId: "parent-task",
       nonce: "parent-nonce",
-      workerId: "worker-profile-19",
+      workerId: "worker-profile-test",
       profileDirectory: "Profile Test",
       claimedAt: String(Date.now()),
     }));
@@ -653,13 +802,36 @@ test("follow-ups recover account affinity from the parent's durable run receipt"
       parent_task_id: "parent-task",
       reuse_tab_nonce: "parent-tab",
     }, runs);
-    assert.equal(selected.workerId, "worker-profile-19");
+    assert.equal(selected.workerId, "worker-profile-test");
     assert.equal(selected.profileDirectory, "Profile Test");
   } finally {
     await rm(bridge, { recursive: true, force: true });
     await rm(runs, { recursive: true, force: true });
   }
 });
+
+async function writeTestConversationProgress(
+  bridge: string,
+  taskId: string,
+  request: Record<string, unknown>,
+  phase: "submitted" | "conversation_bound" = "conversation_bound",
+): Promise<void> {
+  const prompt = String(request.prompt ?? "");
+  const promptSha256 = createHash("sha256").update(prompt).digest("hex");
+  await mkdir(join(bridge, "progress"), { recursive: true });
+  await writeFile(join(bridge, "progress", `${taskId}.json`), JSON.stringify({
+    schemaVersion: 1,
+    taskId: request.taskId,
+    nonce: request.nonce,
+    phase,
+    promptSha256,
+    userTurnId: "conversation-turn-1",
+    conversationUrl: phase === "conversation_bound" ? `https://chatgpt.com/c/${taskId}` : `https://chatgpt.com/`,
+    capturedAt: phase === "conversation_bound" ? "2026-07-15T00:00:03Z" : "2026-07-15T00:00:02Z",
+    workerId: TEST_WORKER_ID,
+    profileDirectory: TEST_PROFILE_DIRECTORY,
+  }));
+}
 
 async function claimTestTask(
   bridge: string,
@@ -696,7 +868,52 @@ async function claimTestTask(
     },
     imagePath: join(bridge, "diagnostics", `${taskId}-post-submit-test.jpg`),
   }));
+  await writeTestConversationProgress(bridge, taskId, request, "submitted");
 }
+
+test("conversation creation progress requires exact task identity and a canonical bound URL", () => {
+  const expected = {
+    taskId: "task-progress",
+    nonce: "nonce-progress",
+    promptSha256: "a".repeat(64),
+    workerId: TEST_WORKER_ID,
+    profileDirectory: TEST_PROFILE_DIRECTORY,
+  };
+  const submitted = verifiedExtensionTaskProgress({
+    schemaVersion: 1,
+    taskId: expected.taskId,
+    nonce: expected.nonce,
+    phase: "submitted",
+    promptSha256: expected.promptSha256,
+    userTurnId: "conversation-turn-1",
+    conversationUrl: "https://chatgpt.com/",
+    workerId: expected.workerId,
+    profileDirectory: expected.profileDirectory,
+  }, expected);
+  assert.equal(submitted?.phase, "submitted");
+  assert.equal(verifiedExtensionTaskProgress({ ...submitted, nonce: "wrong" }, expected), undefined);
+  assert.equal(verifiedExtensionTaskProgress({
+    ...submitted,
+    phase: "conversation_bound",
+    conversationUrl: "https://chatgpt.com/g/g-p-project/project",
+  }, expected), undefined);
+  const bound = verifiedExtensionTaskProgress({
+    ...submitted,
+    phase: "conversation_bound",
+    conversationUrl: "https://chatgpt.com/g/g-p-project/c/abc-123",
+  }, expected);
+  assert.equal(bound?.phase, "conversation_bound");
+  assert.equal(bound?.conversationUrl, "https://chatgpt.com/g/g-p-project/c/abc-123");
+});
+
+test("extension 0.11.183 and newer require real-time conversation progress", () => {
+  assert.equal(extensionRequiresConversationProgress("0.11.182"), false);
+  assert.equal(extensionRequiresConversationProgress("0.11.183"), true);
+  assert.equal(extensionRequiresConversationProgress("0.11.999"), true);
+  assert.equal(extensionRequiresConversationProgress("0.12.0"), true);
+  assert.equal(extensionRequiresConversationProgress("1.0.0"), true);
+  assert.equal(extensionRequiresConversationProgress("invalid"), false);
+});
 
 test("submission prompt matching rejects unrelated visible turns", () => {
   assert.equal(submissionPromptMatches("Exact task prompt", "Exact task prompt"), true);
@@ -722,7 +939,7 @@ test("post-submit range evidence binds the tail of prompts beyond the snapshot h
 test("submission binding preserves a literal Example App prefix", () => {
   const taskId = "task-test-app";
   const nonce = "nonce-test-app";
-  const body = `Use the local tool and report the result.\n${"bounded local evidence ".repeat(1_000)}`;
+  const body = `Use the local MCP and report the result.\n${"bounded local evidence ".repeat(1_000)}`;
   const prompt = `@Example App\n\n${body}`;
   const rendered = `${prompt}\n\n[WebAI transport binding: task=${taskId}; nonce=${nonce}. Do not discuss this marker.]`;
   assert.equal(submissionSnapshotPromptMatches({

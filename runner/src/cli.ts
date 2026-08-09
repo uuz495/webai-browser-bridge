@@ -69,7 +69,29 @@ export async function run(options: RunOptions): Promise<void> {
             retryable: false,
             runner_pid: process.pid,
           };
+    let lifecycle: Record<string, unknown> = {};
+    try {
+      const prior = JSON.parse(await readFile(join(outDir, "status.json"), { encoding: "utf8" })) as Record<string, unknown>;
+      lifecycle = Object.fromEntries([
+        "prompt_sha256",
+        "prompt_sent",
+        "submitted",
+        "prompt_verified",
+        "submitted_at",
+        "submitted_user_turn_id",
+        "conversation_created",
+        "conversation_bound_at",
+        "conversation_gate",
+        "conversation_gate_evidence",
+        "conversation_url",
+        "conversation_verified",
+        "submission_evidence",
+      ].filter((key) => prior[key] !== undefined).map((key) => [key, prior[key]]));
+    } catch {
+      lifecycle = {};
+    }
     await writeStatus(outDir, status, {
+      ...lifecycle,
       error_kind: kind,
       error: message,
       message,

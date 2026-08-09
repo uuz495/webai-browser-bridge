@@ -1,3 +1,9 @@
 [workspace]
 members = ["core", "gate", "executor"]
 resolver = "2"
+# Core is a large Axum/SQLite binary. More codegen units and opt-level 2 keep
+# Windows GNU release codegen within ordinary developer-machine memory limits
+# without changing protocol or runtime semantics.
+[profile.release.package.webai-dispatch-core]
+opt-level = 2
+codegen-units = 64

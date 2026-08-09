@@ -2,6 +2,7 @@ param(
     [switch]$BuildRelease,
     [switch]$SkipNativeRegistration,
     [switch]$SkipPathUpdate,
+    [string]$BinaryRoot = "",
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA "WebAIBrowserBridge"),
     [string]$StateRoot = (Join-Path $HOME ".webai-dispatch")
 )
@@ -42,22 +43,41 @@ if (-not $node) { Fail "Node.js 24+ is required." }
 $nodeVersion = (& $node.Source --version).TrimStart('v').Split('.')[0]
 if ([int]$nodeVersion -lt 24) { Fail "Node.js 24+ is required; found $(& $node.Source --version)." }
 
-$TargetRoot = Join-Path $Repo "target\release"
 $required = @(
     "webai.exe", "webai-ask.exe", "webai-research.exe", "webai-implement.exe",
     "webai-inspect.exe", "webai-apply.exe", "webai-native-host.exe",
     "webai-dispatch-core.exe", "webai-gate.exe"
 )
-$needBuild = $BuildRelease
-foreach ($name in $required) { if (-not (Test-Path (Join-Path $TargetRoot $name))) { $needBuild = $true } }
+function Test-BinarySet([string]$Root) {
+    if (-not $Root -or -not (Test-Path -LiteralPath $Root -PathType Container)) { return $false }
+    foreach ($name in $required) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Root $name) -PathType Leaf)) { return $false }
+    }
+    return $true
+}
+
+$SourceTargetRoot = Join-Path $Repo "target\release"
+$BundleBinRoot = Join-Path $Repo "bin"
+if ($BinaryRoot) {
+    $TargetRoot = [System.IO.Path]::GetFullPath($BinaryRoot)
+} elseif (-not $BuildRelease -and (Test-BinarySet $BundleBinRoot)) {
+    $TargetRoot = $BundleBinRoot
+} else {
+    $TargetRoot = $SourceTargetRoot
+}
+
+$needBuild = $BuildRelease -or -not (Test-BinarySet $TargetRoot)
 if ($needBuild) {
+    if ($BinaryRoot) { Fail "-BinaryRoot does not contain the complete WebAI Windows binary set: $TargetRoot" }
     $cargo = Get-Command cargo -ErrorAction SilentlyContinue
-    if (-not $cargo) { Fail "Rust/cargo is required for a source build. Use a prebuilt release bundle or install Rust." }
+    if (-not $cargo) { Fail "Rust/cargo is required for a source build. Use a prebuilt release bundle with bin\ or install Rust." }
     Push-Location $Repo
     try {
         & $cargo.Source build --release --workspace
         if ($LASTEXITCODE -ne 0) { Fail "cargo release build failed" }
     } finally { Pop-Location }
+    $TargetRoot = $SourceTargetRoot
+    if (-not (Test-BinarySet $TargetRoot)) { Fail "source build completed without the required binary set: $TargetRoot" }
 }
 
 New-Item -ItemType Directory -Force -Path $InstallRoot,$BinDir,$StateRoot,$RunnerDir,$BridgeDir,$NativeDir | Out-Null

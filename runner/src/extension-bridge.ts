@@ -29,6 +29,7 @@ const MAX_LOGICAL_ATTACHMENTS = 200;
 const MAX_BRIDGE_UPLOADS = 20;
 const POLL_MILLISECONDS = 500;
 const MIN_STRICT_PRO_ACTIVITY_SECONDS = 10;
+const CONVERSATION_BIND_TIMEOUT_SECONDS = 180;
 const CONVERSATION_REOPEN_EXHAUSTED_LABEL = "conversation-reopen-exhausted-after-task-bound-completion";
 // An account-level ChatGPT rate-limit dialog is stronger evidence than the
 // short native-host retry cooldown.  Do not rotate fresh root tasks back into
@@ -482,6 +483,76 @@ interface ExtensionTaskSnapshot {
   imagePath?: string;
 }
 
+export interface ExtensionTaskProgress {
+  schemaVersion: number;
+  taskId: string;
+  nonce: string;
+  phase: "submitted" | "conversation_bound";
+  promptSha256: string;
+  userTurnId: string;
+  conversationUrl: string;
+  capturedAt?: string;
+  workerId: string;
+  profileDirectory: string;
+}
+
+function canonicalProgressConversationUrl(value: unknown): string {
+  const text = String(value ?? "").trim();
+  return /^https:\/\/chatgpt\.com\/(?:g\/g-p-[A-Za-z0-9_-]+\/)?c\/[A-Za-z0-9-]+\/?$/.test(text)
+    ? text.replace(/\/$/, "")
+    : "";
+}
+
+export function extensionRequiresConversationProgress(value: unknown): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(value ?? "").trim());
+  if (!match) return false;
+  const [major, minor, patch] = match.slice(1).map(Number);
+  if (major !== 0) return major > 0;
+  if (minor !== 11) return minor > 11;
+  return patch >= 183;
+}
+
+export function verifiedExtensionTaskProgress(
+  value: unknown,
+  expected: { taskId: string; nonce: string; promptSha256: string; workerId: string; profileDirectory: string },
+): ExtensionTaskProgress | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const progress = value as Partial<ExtensionTaskProgress>;
+  if (
+    progress.schemaVersion !== SCHEMA_VERSION
+    || progress.taskId !== expected.taskId
+    || progress.nonce !== expected.nonce
+    || progress.promptSha256 !== expected.promptSha256
+    || progress.workerId !== expected.workerId
+    || progress.profileDirectory !== expected.profileDirectory
+    || !["submitted", "conversation_bound"].includes(String(progress.phase ?? ""))
+    || typeof progress.userTurnId !== "string"
+    || progress.userTurnId.length === 0
+  ) return undefined;
+  const conversationUrl = String(progress.conversationUrl ?? "");
+  if (progress.phase === "conversation_bound" && !canonicalProgressConversationUrl(conversationUrl)) return undefined;
+  return {
+    ...progress,
+    schemaVersion: SCHEMA_VERSION,
+    taskId: expected.taskId,
+    nonce: expected.nonce,
+    promptSha256: expected.promptSha256,
+    workerId: expected.workerId,
+    profileDirectory: expected.profileDirectory,
+    phase: progress.phase as "submitted" | "conversation_bound",
+    userTurnId: progress.userTurnId,
+    conversationUrl,
+  };
+}
+
+async function readVerifiedExtensionTaskProgress(
+  root: string,
+  expected: { taskId: string; nonce: string; promptSha256: string; workerId: string; profileDirectory: string },
+): Promise<ExtensionTaskProgress | undefined> {
+  const value = await readJson<unknown>(join(root, "progress", `${expected.taskId}.json`));
+  return verifiedExtensionTaskProgress(value, expected);
+}
+
 function normalizeConversationText(value: unknown): string {
   return String(value ?? "")
     .replace(/[\u200b\u2060\ufeff]/g, "")
@@ -893,13 +964,18 @@ async function workerAssignedTaskCount(root: string, workerId: string): Promise<
   return count;
 }
 
+function isDismissibleTooManyRequestsEvidence(value: unknown): boolean {
+  const evidence = String(value ?? "").slice(0, 240);
+  return /account-rate-limited/i.test(evidence)
+    && /too many requests/i.test(evidence)
+    && /(?:^|\s)got it(?:\s|$)/i.test(evidence);
+}
+
 async function workerCooldownUntil(root: string, workerId: string): Promise<number> {
-  const cooldown = await readJson<{ avoidUntilMs?: number }>(
-    join(root, "workers", workerId, "cooldown.json"),
+  const cooldownPath = join(root, "workers", workerId, "cooldown.json");
+  const cooldown = await readJson<{ avoidUntilMs?: number; lastRateLimitAtMs?: number; reason?: string }>(
+    cooldownPath,
   );
-  const nativeCooldownUntil = Number.isFinite(cooldown?.avoidUntilMs)
-    ? Number(cooldown?.avoidUntilMs)
-    : 0;
   const bridgeStatus = await readJson<{
     state?: {
       miniRouteCircuit?: {
@@ -911,7 +987,24 @@ async function workerCooldownUntil(root: string, workerId: string): Promise<numb
   }>(join(root, "workers", workerId, "bridge-status.json"));
   const circuit = bridgeStatus?.state?.miniRouteCircuit;
   const lastRateLimitAt = Number(circuit?.lastMiniAtMs);
-  const accountRateLimited = Number(circuit?.streak) > 0
+  const dismissibleUiEvidence = isDismissibleTooManyRequestsEvidence(circuit?.lastMiniEvidence);
+  const nativeRateLimitAt = Number(cooldown?.lastRateLimitAtMs);
+  const matchingLegacyNativeCooldown = dismissibleUiEvidence
+    && cooldown?.reason === "account-rate-limited"
+    && Number.isFinite(lastRateLimitAt)
+    && Number.isFinite(nativeRateLimitAt)
+    && Math.abs(lastRateLimitAt - nativeRateLimitAt) <= 5_000;
+  if (matchingLegacyNativeCooldown) {
+    // Best-effort migration cleanup: this file was written by the same legacy
+    // page-notice misclassification, so retaining it would keep surfacing stale
+    // account throttle state even though the worker is now eligible.
+    await rm(cooldownPath, { force: true }).catch(() => undefined);
+  }
+  const nativeCooldownUntil = matchingLegacyNativeCooldown
+    ? 0
+    : Number.isFinite(cooldown?.avoidUntilMs) ? Number(cooldown?.avoidUntilMs) : 0;
+  const accountRateLimited = !dismissibleUiEvidence
+    && Number(circuit?.streak) > 0
     && /account-rate-limited|too many requests/i.test(String(circuit?.lastMiniEvidence ?? ""));
   const accountQuarantineUntil = accountRateLimited && Number.isFinite(lastRateLimitAt)
     ? lastRateLimitAt + ACCOUNT_RATE_LIMIT_WORKER_QUARANTINE_MS
@@ -1199,6 +1292,7 @@ export async function runChatGptExtensionTask(
   );
   const requiredReportName = requiredInvestigateReportName(task);
   const taskId = safeTaskId(outDir);
+  const taskPromptSha256 = createHash("sha256").update(task.prompt).digest("hex");
   await beginWorkflowAttempt(outDir, { task_id: taskId, intent: task.intent ?? "ask" });
   const previousStatus = recovery?.previousStatus ?? await readJson<{
     status?: string;
@@ -1219,6 +1313,7 @@ export async function runChatGptExtensionTask(
   // the same identity without ever creating a second prompt.
   const nonce = resumeSubmitted ? previousClaim.nonce : randomUUID();
   const root = bridgeRoot();
+  const expectedExtensionVersion = await requiredExtensionVersion(root);
   const expectedSurfaceVersion = await requiredSurfaceVersion(root);
   const workerContract = await requiredWorkerContract(root, task, resolve(outDir, ".."));
   const projectRoute = task.reuse_tab_nonce
@@ -1330,6 +1425,11 @@ export async function runChatGptExtensionTask(
     model: task.model ?? "chatgpt-pro",
     result_role: resultRole,
     execution_phase: "waiting_for_extension",
+    prompt_sha256: taskPromptSha256,
+    prompt_sent: false,
+    conversation_created: false,
+    conversation_verified: false,
+    conversation_gate: "not_created",
     extension_worker_id: workerContract.workerId,
     chrome_profile_directory: workerContract.profileDirectory,
     chatgpt_project_name: projectRoute?.projectName,
@@ -1383,8 +1483,19 @@ export async function runChatGptExtensionTask(
 
   let claimObserved = false;
   let submissionObserved = false;
+  let conversationBoundObserved = false;
   let submissionDeadline = Number.POSITIVE_INFINITY;
+  let conversationBindDeadline = Number.POSITIVE_INFINITY;
   let submissionEvidence: Awaited<ReturnType<typeof findVerifiedPostSubmitSnapshot>>;
+  let taskProgress: ExtensionTaskProgress | undefined;
+  const progressExpected = {
+    taskId,
+    nonce,
+    promptSha256: taskPromptSha256,
+    workerId: workerContract.workerId,
+    profileDirectory: workerContract.profileDirectory,
+  };
+  const taskProgressPath = join(root, "progress", `${taskId}.json`);
   while (Date.now() < deadline) {
     if (!claimObserved) {
       const claim = await readJson<ExtensionClaimReceipt>(claimPath);
@@ -1411,6 +1522,11 @@ export async function runChatGptExtensionTask(
           model: task.model ?? "chatgpt-pro",
           result_role: resultRole,
           execution_phase: "claimed",
+          prompt_sha256: taskPromptSha256,
+          prompt_sent: false,
+          conversation_created: false,
+          conversation_verified: false,
+          conversation_gate: "claimed_pre_submit",
           extension_worker_id: claim.workerId,
           chrome_profile_directory: claim.profileDirectory,
           claimed_at: claim.claimedAt,
@@ -1428,8 +1544,10 @@ export async function runChatGptExtensionTask(
     }
     if (claimObserved && !submissionObserved) {
       submissionEvidence = await findVerifiedPostSubmitSnapshot(root, taskId, nonce, task.prompt);
-      if (submissionEvidence) {
+      taskProgress = await readVerifiedExtensionTaskProgress(root, progressExpected);
+      if (submissionEvidence && taskProgress) {
         submissionObserved = true;
+        conversationBindDeadline = Date.now() + CONVERSATION_BIND_TIMEOUT_SECONDS * 1_000;
         const receipt = {
           schema_version: SCHEMA_VERSION,
           task_id: taskId,
@@ -1443,6 +1561,7 @@ export async function runChatGptExtensionTask(
           observed_user_text: submissionEvidence.snapshot.pageState?.userAnswer,
           observed_user_text_tail: submissionEvidence.snapshot.pageState?.userAnswerTail,
           observed_user_text_length: submissionEvidence.snapshot.pageState?.userAnswerLength,
+          submitted_user_turn_id: taskProgress.userTurnId,
           generating: submissionEvidence.snapshot.pageState?.generating === true,
           screenshot_path: submissionEvidence.snapshot.imagePath,
           metadata_path: submissionEvidence.metadataPath,
@@ -1467,17 +1586,38 @@ export async function runChatGptExtensionTask(
         await writeStatus(outDir, "running", {
           model: task.model ?? "chatgpt-pro",
           result_role: resultRole,
-          execution_phase: "submitted_verified",
+          execution_phase: taskProgress.phase === "conversation_bound" ? "conversation_bound" : "submitted_verified",
           submitted: true,
           prompt_verified: true,
+          prompt_sha256: taskPromptSha256,
+          prompt_sent: true,
+          submitted_user_turn_id: taskProgress.userTurnId,
+          conversation_created: taskProgress.phase === "conversation_bound",
+          conversation_verified: false,
+          conversation_gate: taskProgress.phase === "conversation_bound" ? "conversation_bound" : "prompt_sent",
+          conversation_bound_at: taskProgress.phase === "conversation_bound" ? taskProgress.capturedAt : undefined,
+          conversation_url: taskProgress.phase === "conversation_bound" ? canonicalProgressConversationUrl(taskProgress.conversationUrl) : receipt.conversation_url,
+          conversation_gate_evidence: taskProgressPath,
           submitted_at: receipt.submitted_at,
-          conversation_url: receipt.conversation_url,
           submission_evidence: receipt.metadata_path,
           extension_worker_id: workerContract.workerId,
           chrome_profile_directory: workerContract.profileDirectory,
         });
         await advanceWorkflow(outDir, "SubmitPlanned", { source: "extension-ledger", nonce });
-        await advanceWorkflow(outDir, "Submitted", { submitted_at: receipt.submitted_at, conversation_url: receipt.conversation_url });
+        await advanceWorkflow(outDir, "Submitted", {
+          submitted_at: receipt.submitted_at,
+          conversation_url: receipt.conversation_url,
+          user_turn_id: taskProgress.userTurnId,
+          prompt_sha256: taskPromptSha256,
+        });
+        if (taskProgress.phase === "conversation_bound") {
+          conversationBoundObserved = true;
+          await advanceWorkflow(outDir, "ConversationBound", {
+            conversation_url: canonicalProgressConversationUrl(taskProgress.conversationUrl),
+            user_turn_id: taskProgress.userTurnId,
+            progress_receipt: taskProgressPath,
+          });
+        }
       } else if (Date.now() >= submissionDeadline) {
         await rm(claimedPath, { force: true });
         await rm(claimPath, { force: true });
@@ -1486,6 +1626,44 @@ export async function runChatGptExtensionTask(
           `the Chrome extension claimed the task but did not produce task-bound post-submit evidence within ${submissionTimeoutSeconds} seconds`,
           "error",
           { phase: "composer", submitted: false },
+        );
+      }
+    }
+    if (submissionObserved && !conversationBoundObserved) {
+      taskProgress = await readVerifiedExtensionTaskProgress(root, progressExpected);
+      if (taskProgress?.phase === "conversation_bound") {
+        const boundUrl = canonicalProgressConversationUrl(taskProgress.conversationUrl);
+        conversationBoundObserved = true;
+        await writeStatus(outDir, "running", {
+          model: task.model ?? "chatgpt-pro",
+          result_role: resultRole,
+          execution_phase: "conversation_bound",
+          submitted: true,
+          prompt_verified: true,
+          prompt_sha256: taskPromptSha256,
+          prompt_sent: true,
+          submitted_user_turn_id: taskProgress.userTurnId,
+          conversation_created: true,
+          conversation_verified: false,
+          conversation_gate: "conversation_bound",
+          conversation_bound_at: taskProgress.capturedAt,
+          conversation_url: boundUrl,
+          conversation_gate_evidence: taskProgressPath,
+          submission_evidence: submissionEvidence?.metadataPath,
+          extension_worker_id: workerContract.workerId,
+          chrome_profile_directory: workerContract.profileDirectory,
+        });
+        await advanceWorkflow(outDir, "ConversationBound", {
+          conversation_url: boundUrl,
+          user_turn_id: taskProgress.userTurnId,
+          progress_receipt: taskProgressPath,
+        });
+      } else if (Date.now() >= conversationBindDeadline) {
+        throw new RunnerError(
+          "conversation-bind-timeout",
+          `the prompt was sent and verified, but no canonical conversation binding appeared within ${CONVERSATION_BIND_TIMEOUT_SECONDS} seconds`,
+          "error",
+          { phase: "answer-wait", submitted: true },
         );
       }
     }
@@ -1597,7 +1775,41 @@ export async function runChatGptExtensionTask(
       await recordWorkerStrictProCapability(root, workerContract, "available", response.modelText);
     }
     const appBinding = validatedAppBinding(task, response);
-    await advanceWorkflow(outDir, "ConversationBound", { conversation_url: response.conversationUrl, tab_id: response.tabId });
+    taskProgress = await readVerifiedExtensionTaskProgress(root, progressExpected) ?? taskProgress;
+    const terminalConversationUrl = canonicalProgressConversationUrl(response.conversationUrl);
+    if (!conversationBoundObserved) {
+      if (extensionRequiresConversationProgress(expectedExtensionVersion ?? response.extensionVersion)
+        && taskProgress?.phase !== "conversation_bound") {
+        throw new RunnerError(
+          "conversation-progress-missing",
+          "extension 0.11.183+ reached terminal completion without the required durable conversation_bound progress receipt",
+          "error",
+          { phase: "accept", submitted: true },
+        );
+      }
+      const boundUrl = taskProgress?.phase === "conversation_bound"
+        ? canonicalProgressConversationUrl(taskProgress.conversationUrl)
+        : terminalConversationUrl;
+      if (!boundUrl) {
+        throw new RunnerError("conversation-identity-unresolved", "terminal response did not provide a canonical conversation binding", "error", {
+          phase: "accept", submitted: true,
+        });
+      }
+      conversationBoundObserved = true;
+      await advanceWorkflow(outDir, "ConversationBound", {
+        conversation_url: boundUrl,
+        tab_id: response.tabId,
+        user_turn_id: taskProgress?.userTurnId,
+        progress_receipt: taskProgress?.phase === "conversation_bound" ? taskProgressPath : undefined,
+        terminal_fallback: taskProgress?.phase !== "conversation_bound",
+      });
+    } else if (taskProgress?.phase === "conversation_bound"
+      && terminalConversationUrl
+      && canonicalProgressConversationUrl(taskProgress.conversationUrl) !== terminalConversationUrl) {
+      throw new RunnerError("conversation-identity-conflict", "terminal conversation URL conflicts with the durable conversation gate", "error", {
+        phase: "accept", submitted: true,
+      });
+    }
     const declarations = declaredArtifacts(rawAnswer)
       .filter((entry) => entry.name.toLowerCase() !== requiredReportName?.toLowerCase());
     const answer = answerWithoutArtifactManifest(rawAnswer);
@@ -1703,6 +1915,15 @@ export async function runChatGptExtensionTask(
       result_objects: resultObjects,
       assistant_turn_id: response.assistantTurnId,
       app_binding: appBinding,
+      prompt_sha256: taskPromptSha256,
+      prompt_sent: true,
+      submitted: true,
+      prompt_verified: true,
+      submitted_user_turn_id: taskProgress?.userTurnId,
+      conversation_created: true,
+      conversation_bound_at: taskProgress?.capturedAt,
+      conversation_gate: response.conversationVerified === true ? "terminal_verified" : "conversation_bound",
+      conversation_gate_evidence: taskProgress?.phase === "conversation_bound" ? taskProgressPath : undefined,
       conversation_url: conversationUrl,
       conversation_title: conversationTitle,
       conversation_verified: response.conversationVerified === true,

@@ -5,7 +5,17 @@
 - Windows 10/11
 - Google Chrome
 - Node.js 24 or newer
-- Rust/cargo only when building from source (prebuilt release bundles should include Rust binaries)
+- Rust/cargo only when building from source
+
+## Prebuilt release (recommended)
+
+Download and extract the Windows x64 release bundle. It contains a `bin\` directory with the production Rust binaries, so Rust is not required. From the extracted bundle run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+```
+
+The installer automatically uses the complete `bin\` set in a release bundle. `-BinaryRoot <path>` may be used to point at another verified prebuilt binary directory.
 
 ## Source install
 
@@ -13,6 +23,14 @@
 git clone <repository>
 cd webai-browser-bridge
 powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -BuildRelease
+```
+
+For reproducible Windows release binaries with private builder paths remapped out of panic/source metadata, use:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-release-windows.ps1 -TargetDir D:\webai-release-target
+powershell -ExecutionPolicy Bypass -File scripts\package-windows-release.ps1 `
+  -BinaryRoot D:\webai-release-target\release
 ```
 
 The installer places the WebAI binaries in the per-user install directory, writes the first-party TypeScript runner under `~/.webai-dispatch/bin/runner`, creates a safe loopback Core configuration, and registers the Native Messaging host.

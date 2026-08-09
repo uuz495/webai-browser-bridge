@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WebAI Tab Bridge",
-  "version": "0.11.182",
+  "version": "0.11.185",
   "description": "Bounded concurrent WebAI task bridge for an authenticated ChatGPT Chrome profile.",
   "permissions": [
     "debugger",

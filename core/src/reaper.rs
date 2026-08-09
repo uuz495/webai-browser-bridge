@@ -7,7 +7,11 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs;
+#[cfg(not(windows))]
+use std::fs::File;
+#[cfg(windows)]
+use std::fs::OpenOptions;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -1419,11 +1423,38 @@ struct OsArchiveSync;
 
 impl ArchiveSync for OsArchiveSync {
     fn sync_file(&self, path: &Path) -> io::Result<()> {
-        File::open(path)?.sync_all()
+        #[cfg(windows)]
+        {
+            // FlushFileBuffers requires a handle opened with write access on Windows.
+            // File::open() is read-only and therefore fails with ERROR_ACCESS_DENIED.
+            OpenOptions::new().write(true).open(path)?.sync_all()
+        }
+        #[cfg(not(windows))]
+        {
+            File::open(path)?.sync_all()
+        }
     }
 
     fn sync_directory(&self, path: &Path, _kind: DirectorySyncKind) -> io::Result<()> {
-        File::open(path)?.sync_all()
+        #[cfg(unix)]
+        {
+            File::open(path)?.sync_all()
+        }
+        #[cfg(windows)]
+        {
+            // Windows can open a directory with FILE_FLAG_BACKUP_SEMANTICS, but
+            // FlushFileBuffers on that directory handle returns ERROR_ACCESS_DENIED.
+            // There is no portable fsync(directory) equivalent. File payloads are
+            // still sync_all()'d before rename/copy; directory-entry durability is
+            // therefore delegated to the Windows filesystem/journal instead of
+            // turning every otherwise valid archive operation into a hard failure.
+            let _ = path;
+            Ok(())
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            File::open(path)?.sync_all()
+        }
     }
 }
 

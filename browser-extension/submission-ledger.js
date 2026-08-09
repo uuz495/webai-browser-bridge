@@ -1,7 +1,7 @@
 (function initWebAiSubmissionLedger(globalScope) {
   "use strict";
 
-  const SCHEMA_VERSION = 2;
+  const SCHEMA_VERSION = 3;
   const MAX_TERMINAL_ENTRIES = 2_048;
   const TERMINAL_STATES = new Set(["completed", "failed"]);
   const STATES = new Set(["submit_planned", "submitted", "conversation_bound", "completed", "failed"]);
@@ -13,6 +13,34 @@
   function finiteTimestamp(value, fallback = 0) {
     const parsed = Number(value);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+  }
+
+  function normalizeAppBinding(value) {
+    if (!value || typeof value !== "object") return undefined;
+    const requiredApp = cleanText(value.requiredApp, 128);
+    const requestedApps = Array.isArray(value.requestedApps)
+      ? value.requestedApps.map((entry) => cleanText(entry, 128)).filter(Boolean).slice(0, 8)
+      : [];
+    const selectedApps = Array.isArray(value.selectedApps)
+      ? value.selectedApps.map((entry) => cleanText(entry, 128)).filter(Boolean).slice(0, 8)
+      : [];
+    const selectionEvidenceSha256 = cleanText(value.selectionEvidenceSha256, 64);
+    if (
+      value.schemaVersion !== 1
+      || !requiredApp
+      || value.selectionVerified !== true
+      || requestedApps.length === 0
+      || selectedApps.length === 0
+      || !/^[0-9a-f]{64}$/u.test(selectionEvidenceSha256)
+    ) return undefined;
+    return {
+      schemaVersion: 1,
+      requiredApp,
+      requestedApps,
+      selectedApps,
+      selectionVerified: true,
+      selectionEvidenceSha256
+    };
   }
 
   function entryKey(taskId, nonce) {
@@ -36,7 +64,8 @@
       tabId: Number.isInteger(value.tabId) ? value.tabId : null,
       conversationUrl: cleanText(value.conversationUrl, 2_048),
       userTurnId: cleanText(value.userTurnId, 256),
-      errorKind: cleanText(value.errorKind, 128)
+      errorKind: cleanText(value.errorKind, 128),
+      appBinding: normalizeAppBinding(value.appBinding)
     };
   }
 
@@ -70,7 +99,7 @@
     return { ledger, key, record, outcome: "duplicate" };
   }
 
-  function commit(value, identity, nowMs, tabId) {
+  function commit(value, identity, nowMs, tabId, details = {}) {
     const inspected = inspect(value, identity);
     if (inspected.outcome !== "missing") return inspected;
     const now = finiteTimestamp(nowMs, Date.now());
@@ -85,7 +114,8 @@
       tabId: Number.isInteger(tabId) ? tabId : null,
       conversationUrl: "",
       userTurnId: "",
-      errorKind: ""
+      errorKind: "",
+      appBinding: normalizeAppBinding(details.appBinding)
     };
     inspected.ledger.entries[inspected.key] = record;
     pruneTerminalEntries(inspected.ledger);

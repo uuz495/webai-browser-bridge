@@ -124,4 +124,4 @@ See `docs/PRIVACY_BOUNDARY.md`.
 
 ## License
 
-The extracted Rust crates declare MIT in their package metadata. A repository-level license file should be finalized before a stable public release.
+WebAI Browser Bridge is licensed under the MIT License. See `LICENSE`.

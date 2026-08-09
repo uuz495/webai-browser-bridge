@@ -2,6 +2,66 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 
+
+test("tool-call-only continuation is classified only after generation stops", async () => {
+  const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
+  const start = source.indexOf("function toolContinuationOnlyTurn");
+  const end = source.indexOf("function preferPersistedAssistantAnswer", start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const helper = new Function(`${source.slice(start, end)}; return toolContinuationOnlyTurn;`)();
+  const stalled = {
+    generating: false,
+    assistantCount: 0,
+    lastAssistantTurnId: null,
+    turnDebug: [
+      { testid: "conversation-turn-1", assistants: 0, textStart: "Example App Conversation Creation Gate real smoke", textEnd: "transport binding" },
+      { testid: "conversation-turn-2", assistants: 0, buttons: 5, textStart: "Inspecting Gate Directory Contents\nCalled tool\nCalled tool", textEnd: "Inspecting Gate Directory Contents\nCalled tool\nCalled tool" }
+    ]
+  };
+  assert.equal(helper(stalled, "conversation-turn-1"), true);
+  assert.equal(helper({ ...stalled, generating: true }, "conversation-turn-1"), false);
+  assert.equal(helper({ ...stalled, assistantCount: 1, lastAssistantTurnId: "conversation-turn-2" }, "conversation-turn-1"), false);
+  assert.equal(helper({ ...stalled, turnDebug: [stalled.turnDebug[0], { ...stalled.turnDebug[1], assistants: 1 }] }, "conversation-turn-1"), false);
+  assert.equal(helper({ ...stalled, turnDebug: [stalled.turnDebug[0], { ...stalled.turnDebug[1], textStart: "Thinking", textEnd: "Thinking" }] }, "conversation-turn-1"), false);
+  assert.equal(helper(stalled, "conversation-turn-999"), false);
+});
+
+test("tool continuation stalls fail post-submit after bounded read-only recovery", async () => {
+  const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
+  const resumeStart = source.indexOf("async function resumeSubmittedAutomaticTask");
+  const resumeEnd = source.indexOf("async function executeAutomaticTask(task)", resumeStart);
+  const executeStart = resumeEnd;
+  const executeEnd = source.indexOf("async function executeAutomaticTaskWithModelFallback", executeStart);
+  assert.notEqual(resumeStart, -1);
+  assert.notEqual(resumeEnd, -1);
+  assert.notEqual(executeEnd, -1);
+  const resumed = source.slice(resumeStart, resumeEnd);
+  const execute = source.slice(executeStart, executeEnd);
+  assert.match(resumed, /toolContinuationOnlyTurn\(state, expectedUserTurnId\)/);
+  assert.match(resumed, /toolContinuationReloads >= COMPLETED_ANSWER_RECOVERY_MAX_RELOADS/);
+  assert.match(resumed, /reloadConversationAnswerState\(/);
+  assert.match(resumed, /"tool-continuation-stalled"/);
+  assert.match(execute, /hiddenAnswerReloads >= COMPLETED_ANSWER_RECOVERY_MAX_RELOADS/);
+  assert.match(execute, /toolContinuationOnlyTurn\(answerState, submittedUserTurnId\)/);
+  assert.match(execute, /"tool-continuation-stalled"/);
+  assert.doesNotMatch(resumed, /submitPrompt\(/);
+});
+
+
+test("persisted short tool-call answers ignore bounded activity and tool chrome", async () => {
+  const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
+  const start = source.indexOf("function persistedAssistantTurnTextMatches");
+  const end = source.indexOf("function findConversationTaskTurn", start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const helper = new Function(`function normalizeConversationVerificationText(value) { return String(value ?? "").replace(/\`/g, "").replace(/(?:\\s*Show more\\s*)+$/i, "").replace(/[\\u200b\\u2060\\ufeff]/g, " " ).trim().replace(/\\s+/g, " " ); }\nfunction persistedConversationTextMatches(){ return false; }\nfunction persistedGeneratedArtifactAnswer(){ return undefined; }\n${source.slice(start, end)}; return persistedAssistantTurnTextMatches;`)();
+  const expected = `{"input_bytes":null,"input_sha256":null,"checks_agree":null,"computed_sum":null,"expected_sum_matches":null,"extension_version":null,"decision":"ERROR"}`;
+  const actual = `Worked for 1m 41s\nCalled tool\nCalled tool\n\n{ "input_bytes": null, "input_sha256": null, "checks_agree": null, "computed_sum": null, "expected_sum_matches": null, "extension_version": null, "decision": "ERROR" }`;
+  assert.equal(helper(actual, expected), true);
+  assert.equal(helper(actual, expected.replace("ERROR", "PASS")), false);
+});
+
 test("persisted canonical assistant text replaces only a shorter stale answer", async () => {
   const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
   const start = source.indexOf("function preferPersistedAssistantAnswer");
@@ -142,37 +202,26 @@ test("trusted clicks establish pointer hover before press and release", async ()
   assert.ok(body.indexOf('type: "mousePressed"') < body.indexOf('type: "mouseReleased"'));
 });
 
-test("Work Sol Thinking is accepted only after its Power slider reaches max", async () => {
+test("Sol Power helper never accepts a bare Pro control", async () => {
   const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
   const start = source.indexOf("async function inspectWorkSolPower");
   const end = source.indexOf("async function readSelectedTaskModel", start);
   const body = source.slice(start, end);
   assert.match(body, /workSolPowerState/);
-  assert.match(body, /dispatchDebuggerKey\(target, "End"/);
-  assert.match(body, /dispatchDebuggerKey\(target, "ArrowRight"/);
-  assert.match(body, /if \(!power\?\.maxed\) return undefined/);
-  assert.match(body, /const openPower = await workSolPowerState\(target\)/);
-  assert.match(body, /GPT\[-\\s\]\?\)\?\[\\d\.\]\+\\s\+Sol/);
-  assert.doesNotMatch(body, /\^Pro\$/i);
-  assert.match(source, /inspectWorkSolPower\(target, false\)/);
-  assert.match(source, /inspectWorkSolPower\(target, true\)/);
-  assert.match(source, /profile === "chatgpt-thinking-max" && allowWorkSol/);
-  assert.match(source, /profile === "chatgpt-thinking-max" && \/\(\?:GPT/);
+  assert.match(body, /const entry = controls\.find\(\(candidate\) => \/Sol\/i/);
+  assert.doesNotMatch(body, /Sol\|\^Pro\$/i);
 });
 
-test("Chat XHigh never accepts a maxed Pro power row as Extra High", async () => {
+test("automatic XHigh path disables Sol Power compatibility", async () => {
   const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
-  const inspectStart = source.indexOf("async function inspectWorkSolPower");
-  const inspectEnd = source.indexOf("async function readSelectedTaskModel", inspectStart);
-  const inspectBody = source.slice(inspectStart, inspectEnd);
-  assert.match(inspectBody, /\/Sol\/i/);
-  assert.doesNotMatch(inspectBody, /\^Pro\$/);
-
-  const selectStart = source.indexOf("async function selectTaskModel");
-  const selectEnd = source.indexOf("function rememberActiveTaskTab", selectStart);
-  const selectBody = source.slice(selectStart, selectEnd);
-  assert.match(selectBody, /public XHigh requires a literal/);
-  assert.match(selectBody, /Extra High\/XHigh selection/);
+  const executeStart = source.indexOf("async function executeAutomaticTask");
+  const executeEnd = source.indexOf("async function runAutomaticTask", executeStart);
+  const executeBody = source.slice(executeStart, executeEnd);
+  assert.match(executeBody, /selectTaskModel\(target, task\.modelProfile, \{ allowWorkSol: false \}\)/);
+  const readStart = source.indexOf("async function readSelectedTaskModel");
+  const readEnd = source.indexOf("async function waitForSelectedTaskModel", readStart);
+  const readBody = source.slice(readStart, readEnd);
+  assert.doesNotMatch(readBody, /inspectWorkSolPower/);
 });
 
 test("selected compact Sol Extra High controls are normalized inside the generated page expression", async () => {
@@ -357,9 +406,22 @@ test("root tasks honor worker-assigned projects and project conversations remain
 
   const tabEnd = source.indexOf("async function reopenSubmittedTaskConversation", tabStart);
   const tabBody = source.slice(tabStart, tabEnd);
-  assert.match(tabBody, /const startUrl = automaticTaskStartUrl\(task\)/);
+  assert.match(tabBody, /const xhighSeed = await verifiedXHighSeedForTask\(task\)/);
+  assert.match(tabBody, /const startUrl = xhighSeed\?\.conversationUrl \?\? automaticTaskStartUrl\(task\)/);
+  assert.match(tabBody, /task\.xhighSeedConversationUrl = xhighSeed\.conversationUrl/);
   assert.match(tabBody, /url: startUrl/);
-  assert.doesNotMatch(tabBody, /task\.projectUrl/);
+
+  const seedStart = source.indexOf("async function enterAssignedProjectFromVerifiedXHighSeed");
+  const seedEnd = source.indexOf("async function resolveAutomaticTaskTab", seedStart);
+  const seedBody = source.slice(seedStart, seedEnd);
+  assert.match(seedBody, /xhigh-seed-not-verified/);
+  assert.match(seedBody, /xhighSeedPreviewUserCount/);
+  assert.match(seedBody, /xhighSeedPreviewAssistantCount/);
+  assert.match(seedBody, /xhigh-root-not-persisted/);
+  assert.match(seedBody, /canonicalConversationUrl\(rootState\?\.url/);
+  assert.match(seedBody, /xhighModelEvidence\(rootModel\)/);
+  assert.match(source, /xhigh-root-context-leak/);
+  assert.match(source, /submittedUserTurnId !== "conversation-turn-1"/);
 
   const conversationStart = source.indexOf("function canonicalConversationUrl");
   const conversationEnd = source.indexOf("function canonicalProjectUrl", conversationStart);
@@ -375,7 +437,7 @@ test("root tasks honor worker-assigned projects and project conversations remain
   assert.equal(executeBody.match(/assertAssignedProjectConversation\(task, boundConversationUrl\)/g)?.length, 1);
   assert.ok(
     executeBody.lastIndexOf("assertAssignedProjectContext(task, target,")
-      < executeBody.indexOf("commitAutomaticTaskSubmission(submissionIdentity, tab.id)")
+      < executeBody.indexOf("commitAutomaticTaskSubmission(submissionIdentity, tab.id, connectorActivation.appBinding)")
   );
 
   const assertStart = source.indexOf("async function assertAssignedProjectContext");
@@ -481,9 +543,9 @@ test("read-only inspection can hash-verify and recover an existing Pro report wi
   assert.match(compactBody, /recoveredReport: parsed\?\.recoveredReport/);
   assert.match(compactBody, /artifactStatus: String\(parsed\.recoveredReport\.artifactStatus/);
   assert.match(compactBody, /reportPath: String\(parsed\.recoveredReport\.reportPath/);
-  assert.match(source, /let remainingCharacters = 1_000/);
+  assert.match(source, /let remainingCharacters = 16_000/);
   assert.match(source, /Array\.from\(turns \?\? \[\]\)\.slice\(-4\)/);
-  assert.match(source, /Math\.min\(500, remainingCharacters\)/);
+  assert.match(source, /Math\.min\(12_000, remainingCharacters\)/);
   assert.match(body, /takeWithin\(allLines, 160\)/);
   assert.doesNotMatch(body, /clickSubmit\(/);
 });
@@ -912,6 +974,7 @@ test("plugin typeahead focuses the nearby picker before sending search character
   const helperBody = source.slice(helperStart, helperEnd);
   assert.match(helperBody, /root\.focus\(\{ preventScroll: true \}\)/);
   assert.match(helperBody, /document\.activeElement === root/);
+  assert.match(helperBody, /acceptsText/);
   assert.match(helperBody, /setAttribute\('tabindex', '-1'\)/);
 
   const activationStart = source.indexOf("async function activateTaskConnectors");
@@ -920,7 +983,7 @@ test("plugin typeahead focuses the nearby picker before sending search character
   const focusIndex = activation.indexOf("focusConnectorPickerForTypeahead(target, plus)");
   const typeIndex = activation.indexOf("dispatchDebuggerTextKey(target, character)");
   assert.ok(focusIndex >= 0 && typeIndex > focusIndex);
-  assert.match(activation, /if \(searchFocus\?\.ok\)/);
+  assert.match(activation, /searchFocus.*acceptsText/);
   assert.match(activation, /pluginSearchFocus: candidate\?\.pluginSearchFocus/);
 });
 
@@ -1005,7 +1068,8 @@ test("stale connector cleanup ignores fixed capability UI but preserves user tex
   assert.doesNotMatch(body, /connectorTextCount/);
   assert.match(body, /bareMentionDraft = \/\^@\+\$\//);
   assert.match(body, /if \(\/\^@\+\$\/\.test\(residual\)\) residual = ''/);
-  assert.match(body, /const stale = hasConnectorDraft && !residual/);
+  assert.match(body, /const stale = appMentionDraft \|\| \(hasConnectorDraft && !residual\)/);
+  assert.match(body, /blocked: hasConnectorDraft && Boolean\(residual\) && !taskOwnedDraft && !appMentionDraft/);
   assert.match(body, /normalizedText === expectedTaskPrompt/);
   assert.match(body, /normalizedText\.includes\('\[WebAI transport binding:'\)/);
   assert.match(body, /markerBoundDraft = normalizedText\.includes\('\[WebAI transport binding: task=task-'\)/);
@@ -1025,8 +1089,8 @@ test("automatic task recovery clears only the current task-owned draft", async (
   const taskStart = source.indexOf("async function executeAutomaticTask");
   const taskEnd = source.indexOf("async function closeReportedTaskTab", taskStart);
   const body = source.slice(taskStart, taskEnd);
-  assert.match(body, /clearStaleWebAiConnectorDraft\(target, taskBoundPrompt\(task\)\)/);
-  assert.match(body, /clearStaleWebAiConnectorDraft\(target, taskBoundPrompt\(task\)\)[\s\S]*"stale draft cleanup"/);
+  assert.match(body, /clearStaleWebAiConnectorDraft\(target, taskBoundPrompt\(task\), task\?\.requiredApp\)/);
+  assert.match(body, /clearStaleWebAiConnectorDraft\(target, taskBoundPrompt\(task\), task\?\.requiredApp\)[\s\S]*"stale draft cleanup"/);
 });
 
 test("attachment readiness accepts ChatGPT duplicate filename suffixes", async () => {
@@ -1292,6 +1356,55 @@ test("generated Pro activity scan expression is valid JavaScript", async () => {
   assert.doesNotThrow(() => new Function(`return ${expression};`));
 });
 
+test("dismissible Too many requests UI continues without rate-limit mutation or double-send", async () => {
+  const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
+  assert.match(source, /chatgpt-ui-interruptions\.js/);
+
+  const probeStart = source.indexOf("const ANSWER_STATE_PROBE = `");
+  const probeEnd = source.indexOf("`;", probeStart);
+  const probe = source.slice(probeStart, probeEnd);
+  assert.match(probe, /\^Too many requests\$\/i/);
+  assert.match(probe, /\^Got it\$\/i/);
+  assert.match(probe, /const rateLimitDialog = uiInterruption \? null :/);
+  assert.match(probe, /composerDraftText/);
+
+  const executeStart = source.indexOf("async function executeAutomaticTask(task)");
+  const executeEnd = source.indexOf("async function closeReportedTaskTab", executeStart);
+  const execute = source.slice(executeStart, executeEnd);
+  const branchStart = execute.indexOf('if (submitState?.uiInterruption?.kind === "too-many-requests")');
+  const branchEnd = execute.indexOf('if (submitState?.errorKind === "account-rate-limited")', branchStart);
+  assert.ok(branchStart >= 0 && branchEnd > branchStart);
+  const dismissibleBranch = execute.slice(branchStart, branchEnd);
+  assert.match(dismissibleBranch, /dismissChatGptTooManyRequestsInterruption/);
+  assert.match(dismissibleBranch, /recoveredUserCountIncreased/);
+  assert.match(dismissibleBranch, /recoveredLastUserChanged/);
+  assert.match(dismissibleBranch, /promptStillOwnedByComposer/);
+  assert.match(dismissibleBranch, /persistedConversationTextMatches\(submitState\?\.composerDraftText, prompt\)/);
+  assert.match(dismissibleBranch, /DISMISSIBLE_UI_SEND_RETRY_LIMIT/);
+  assert.match(dismissibleBranch, /dispatchTrustedClick\(target, retrySend\)/);
+  assert.ok(
+    dismissibleBranch.indexOf("if (recoveredUserCountIncreased || recoveredLastUserChanged)")
+      < dismissibleBranch.indexOf("dispatchTrustedClick(target, retrySend)"),
+    "real user-turn evidence must be checked before any same-plan retry",
+  );
+  assert.doesNotMatch(dismissibleBranch, /recordAccountRateLimitIncident/);
+  assert.doesNotMatch(dismissibleBranch, /transitionAutomaticTaskSubmission\(submissionIdentity, "failed"/);
+  assert.doesNotMatch(dismissibleBranch, /submitted = false/);
+  assert.doesNotMatch(dismissibleBranch, /Input\.insertText/);
+
+  const helperStart = source.indexOf("async function answerStateWithUiInterruptionRecovery");
+  const helperEnd = source.indexOf("const TASK_SURFACE_STATE_PROBE", helperStart);
+  const helper = source.slice(helperStart, helperEnd);
+  assert.match(helper, /state\?\.uiInterruption\?\.kind === "too-many-requests"/);
+  assert.match(helper, /dismissChatGptTooManyRequestsInterruption/);
+  assert.doesNotMatch(helper, /recordAccountRateLimitIncident|account-rate-limited/);
+
+  const recoveryStart = source.indexOf("async function resumeSubmittedAutomaticTask");
+  const recoveryEnd = source.indexOf("async function executeAutomaticTask(task)", recoveryStart);
+  const recovery = source.slice(recoveryStart, recoveryEnd);
+  assert.match(recovery, /answerStateWithUiInterruptionRecovery\(target, task\.taskId, "submitted-task recovery"\)/);
+});
+
 test("visible account rate-limit dialogs preserve submitted conversations with bounded monitoring", async () => {
   const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
   const probeStart = source.indexOf("const ANSWER_STATE_PROBE = `");
@@ -1436,7 +1549,7 @@ test("the durable submission commit is persisted before any automatic send click
   const submitEvidence = body.indexOf('captureTaskSnapshot(target, task, "submit-planned"');
   const finalProjectCheck = body.lastIndexOf('assertAssignedProjectContext(task, target, "submission")');
   const finalSend = body.indexOf("const finalSend = await evaluate", finalProjectCheck);
-  const commit = body.indexOf("await commitAutomaticTaskSubmission(submissionIdentity, tab.id)");
+  const commit = body.indexOf("await commitAutomaticTaskSubmission(submissionIdentity, tab.id, connectorActivation.appBinding)");
   const submittedFlag = body.indexOf("submitted = true", commit);
   const sendClick = body.indexOf("await dispatchTrustedClick(target, finalSend.point)", commit);
   assert.ok(priorCheck >= 0 && priorCheck < resolveTab);
@@ -1498,9 +1611,9 @@ test("controlled Extra High replacement accepts a complete selected turn with mi
   const body = source.slice(start, source.indexOf("artifactStatus: investigateArtifact?.artifactStatus", start));
   assert.match(body, /selectedControlledExtraHigh/);
   assert.match(body, /selectedExtraHigh/);
-  assert.match(source, /\.test\(String\(routeSignals \?\? ""\)\)/);
-  assert.doesNotMatch(source, /\.test\(String\(confirmedModelText \?\? ""\)\)/);
-  assert.match(source, /extra\\s\+high\|xhigh\|x-high\|heavy/);
+  assert.match(source, /xhighModelEvidence\(routeSignals\)/);
+  assert.match(source, /function xhighModelEvidence/);
+  assert.doesNotMatch(source.slice(source.indexOf("function xhighModelEvidence"), source.indexOf("function staleStopCompletionEvidence")), /Sol\\s\+Power/);
   assert.doesNotMatch(source, /\(\?:\^\|\\b\)\(\?:extra\\s\+high/);
   assert.match(body, /explicitMiniRoute \|\| routedToExtraHigh \|\| selectedControlledExtraHigh/);
   assert.match(body, /directExtraHigh[\s\S]*task\.modelFallback !== true/);
@@ -1523,6 +1636,11 @@ test("submitted recovery retains a live provisional WEB tab until it hydrates ca
   assert.match(body, /waitForCanonicalTaskConversation\(target, taskBoundPrompt\(task\), expectedUserTurnId\)/);
   assert.match(body, /submitted-recovery-tab-gone/);
   assert.match(body, /Number\.isInteger\(tab\?\.id\)/);
+  assert.match(body, /const recoveredAppBinding = record\?\.appBinding/);
+  assert.match(body, /required-app-binding-recovery-missing/);
+  assert.ok(body.indexOf("required-app-binding-recovery-missing") < body.indexOf("const deadline = Date.now()"));
+  assert.match(body, /appBinding: recoveredAppBinding/);
+  assert.match(body, /\{ \.\.\.recoveredAppBinding, assistantTurnId: pair\.assistant\?\.turnId \}/);
 });
 
 test("follow-up tab recovery restores the exact canonical parent before submission", async () => {
@@ -1716,7 +1834,7 @@ test("persistence verification canonicalizes connector and Markdown rendering de
   const longPrompt = `@GitHub
 
 # Evidence collection round 1
-Act as a reviewer for the project in \`uuz495/example-repo\`.
+Act as a reviewer for the project in \`example-owner/example-repo\`.
 ${"Verify exact repository evidence and preserve the submitted request. ".repeat(8)}
 Prepare evidence for the next Pro turn.`;
   const renderedLongPrompt = longPrompt
@@ -1724,7 +1842,7 @@ Prepare evidence for the next Pro turn.`;
     .replaceAll("`", "")
     + "\nShow more";
   assert.equal(matches(renderedLongPrompt, longPrompt), true);
-  assert.equal(matches(renderedLongPrompt.replace("uuz495/example-repo", "wrong/repository"), longPrompt), false);
+  assert.equal(matches(renderedLongPrompt.replace("example-owner/example-repo", "wrong/repository"), longPrompt), false);
 });
 
 test("submission confirmation accepts only the transient attachment-collapsed rendering", async () => {
@@ -2259,4 +2377,43 @@ test("completed investigate source-card excerpts reload before being rejected as
   );
   assert.match(resumedRecovery, /completedAnswerReloads \+= 1;/);
   assert.match(resumedRecovery, /continue;/);
+});
+
+test("stale connector cleanup recognizes Example App fallback drafts", async () => {
+  const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
+  const start = source.indexOf("async function clearStaleWebAiConnectorDraft");
+  const end = source.indexOf("async function taskSurfaceState", start + 1);
+  const body = source.slice(start, end > start ? end : start + 9000);
+  assert.match(body, /appMentionDraft/);
+  assert.match(body, /normalizedExpectedAppDraft/);
+  assert.match(body, /normalizedExpectedAppDraft \+ '@'/);
+});
+
+
+test("XHigh evidence rejects Sol Power and bare Pro", async () => {
+  const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
+  const start = source.indexOf("function xhighModelEvidence");
+  const end = source.indexOf("function staleStopCompletionEvidence", start);
+  const body = source.slice(start, end);
+  const classify = new Function(`${body}; return xhighModelEvidence;`)();
+  assert.equal(classify("GPT-5.6 Sol Power 5/5"), false);
+  assert.equal(classify("GPT-5.6 Sol Power 4/5"), false);
+  assert.equal(classify("GPT-5.6 Sol"), false);
+  assert.equal(classify("Pro"), false);
+  assert.equal(classify("Extra High"), true);
+  assert.equal(classify("XHigh"), true);
+});
+
+test("stale Stop completion requires completed answer, past-tense activity, and no streaming markers", async () => {
+  const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
+  const start = source.indexOf("function staleStopCompletionEvidence");
+  const end = source.indexOf("async function inspectWorkSolPower", start);
+  const body = source.slice(start, end);
+  const classify = new Function(`${body}; return staleStopCompletionEvidence;`)();
+  const completed = { generating: true, generationSignals: { streamingMarkers: 0 }, completionSignals: { matched: { text: "Worked for 8s" } } };
+  assert.equal(classify(completed, "final answer", true), true);
+  assert.equal(classify({ ...completed, generationSignals: { streamingMarkers: 1 } }, "final answer", true), false);
+  assert.equal(classify({ ...completed, completionSignals: { matched: { text: "Activity" } } }, "final answer", true), false);
+  assert.equal(classify(completed, "", true), false);
+  assert.equal(classify(completed, "final answer", false), false);
 });

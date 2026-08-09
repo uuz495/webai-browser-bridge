@@ -655,7 +655,10 @@ impl IsolatedGitTransport {
             "webai-git-transport-{purpose}-{}-{nonce}",
             std::process::id()
         ));
+        #[cfg(unix)]
         let mut builder = fs::DirBuilder::new();
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
         builder.mode(0o700);
         builder.create(&root).map_err(|err| {
@@ -1041,6 +1044,7 @@ fn repo_name_from_root(root: &Path) -> Result<String, HelperError> {
 #[derive(Debug)]
 struct GitTreeMember {
     path: String,
+    #[cfg_attr(windows, allow(dead_code))]
     mode: String,
     object_id: String,
 }
@@ -1057,7 +1061,10 @@ impl MaterializedGitTree {
             .unwrap_or_else(|_| Duration::from_secs(0))
             .as_nanos();
         let root = parent.join(format!(".webai-git-tree-{}-{nonce}", std::process::id()));
+        #[cfg(unix)]
         let mut builder = fs::DirBuilder::new();
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
         builder.mode(0o700);
         builder.create(&root).map_err(|err| {

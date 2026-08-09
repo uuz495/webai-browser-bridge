@@ -1,3 +1,4 @@
+#![cfg_attr(windows, allow(clippy::result_large_err))]
 use crate::audit;
 use crate::auth::{wire, OperatorCredential, ServiceCredential};
 use crate::cancel::{CancellationRegistry, TaskCancellation};

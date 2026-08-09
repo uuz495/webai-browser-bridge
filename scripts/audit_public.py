@@ -30,7 +30,7 @@ PRIVATE_TERMS = [
 PERSONAL_WINDOWS_USER = re.compile(r"(?i)\b[A-Z]:[\\/]Users[\\/]([^\\/\s\"'`]+)")
 PERSONAL_MAC_USER = re.compile(r"/Users/([^/\s\"'`]+)")
 PERSONAL_LINUX_USER = re.compile(r"/home/([^/\s\"'`]+)")
-GENERIC_USER_NAMES = {"secret", "example", "test", "runner", "user", "ci", "sandbox"}
+GENERIC_USER_NAMES = {"secret", "example", "test", "runner", "user", "ci", "sandbox", "webai-builder"}
 
 # High-confidence credential forms. Security scanners intentionally contain fake key shapes; those
 # files are narrowly exempted below, while real provider/token prefixes remain forbidden globally.

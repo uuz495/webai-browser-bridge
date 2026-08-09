@@ -14,14 +14,39 @@
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
   }
 
+  function isDismissibleTooManyRequestsEvidence(value) {
+    const evidence = String(value ?? "").slice(0, 240);
+    return /account-rate-limited/i.test(evidence)
+      && /too many requests/i.test(evidence)
+      && /(?:^|\s)got it(?:\s|$)/i.test(evidence);
+  }
+
   function normalizeState(value) {
     const state = value && typeof value === "object" ? value : {};
+    const lastMiniEvidence = typeof state.lastMiniEvidence === "string" ? state.lastMiniEvidence.slice(0, 240) : "";
+    const lastMiniAtMs = finiteNonNegative(state.lastMiniAtMs, 0);
+    if (isDismissibleTooManyRequestsEvidence(lastMiniEvidence)) {
+      // Releases persisted cooldown/quarantine state written by older extension builds
+      // that misclassified the dismissible ChatGPT page notice as account throttling.
+      // Keep timestamp/evidence only so the runner can correlate and ignore the matching
+      // native cooldown file from the same historical incident.
+      return {
+        schemaVersion: 2,
+        streak: 0,
+        avoidUntilMs: 0,
+        lastMiniAtMs,
+        lastMiniEvidence,
+        cooldownBaseMs: 0,
+        probeTaskId: "",
+        probeLeaseUntilMs: 0
+      };
+    }
     return {
       schemaVersion: 2,
       streak: Math.max(0, Math.trunc(finiteNonNegative(state.streak, 0))),
       avoidUntilMs: finiteNonNegative(state.avoidUntilMs, 0),
-      lastMiniAtMs: finiteNonNegative(state.lastMiniAtMs, 0),
-      lastMiniEvidence: typeof state.lastMiniEvidence === "string" ? state.lastMiniEvidence.slice(0, 240) : "",
+      lastMiniAtMs,
+      lastMiniEvidence,
       cooldownBaseMs: finiteNonNegative(state.cooldownBaseMs, 0),
       probeTaskId: typeof state.probeTaskId === "string" ? state.probeTaskId.slice(0, 160) : "",
       probeLeaseUntilMs: finiteNonNegative(state.probeLeaseUntilMs, 0)
@@ -125,6 +150,7 @@
     DEFAULT_MAX_COOLDOWN_MS,
     DEFAULT_PROBE_LEASE_MS,
     normalizeState,
+    isDismissibleTooManyRequestsEvidence,
     cooldownMsForStreak,
     decide,
     recordMini,

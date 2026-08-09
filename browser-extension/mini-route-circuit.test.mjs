@@ -72,3 +72,30 @@ test("cooldown is capped", () => {
   }
   assert.equal(circuit.cooldownMsForStreak(state.streak, options), 60 * minute);
 });
+
+test("legacy dismissible Too many requests evidence releases the route circuit", () => {
+  const legacy = circuit.normalizeState({
+    streak: 16,
+    avoidUntilMs: 999_999,
+    lastMiniAtMs: 123_456,
+    lastMiniEvidence: "account-rate-limited | Too many requests\nPlease wait a few minutes before trying again.\nGot it",
+    cooldownBaseMs: 60 * minute,
+    probeTaskId: "old-probe",
+    probeLeaseUntilMs: 888_888,
+  });
+  assert.equal(legacy.streak, 0);
+  assert.equal(legacy.avoidUntilMs, 0);
+  assert.equal(legacy.cooldownBaseMs, 0);
+  assert.equal(legacy.probeTaskId, "");
+  assert.equal(legacy.lastMiniAtMs, 123_456);
+  assert.match(legacy.lastMiniEvidence, /Got it/);
+  assert.equal(circuit.decide(legacy, 200_000, "fresh-task").action, "pro");
+
+  const nondismissible = circuit.normalizeState({
+    streak: 2,
+    avoidUntilMs: 999_999,
+    lastMiniEvidence: "account-rate-limited | Too many requests",
+  });
+  assert.equal(nondismissible.streak, 2);
+  assert.equal(nondismissible.avoidUntilMs, 999_999);
+});

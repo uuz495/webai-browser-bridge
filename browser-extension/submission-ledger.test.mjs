@@ -8,6 +8,15 @@ const identity = {
   promptSha256: "a".repeat(64)
 };
 
+const appBinding = {
+  schemaVersion: 1,
+  requiredApp: "Example App",
+  requestedApps: ["Example App"],
+  selectedApps: ["Example App"],
+  selectionVerified: true,
+  selectionEvidenceSha256: "c".repeat(64)
+};
+
 test("a durable commit makes every later delivery of the same task a duplicate", () => {
   const first = ledger.commit(undefined, identity, 100, 42);
   assert.equal(first.outcome, "committed");
@@ -17,6 +26,25 @@ test("a durable commit makes every later delivery of the same task a duplicate",
   assert.equal(replay.outcome, "duplicate");
   assert.equal(replay.record.tabId, 42);
   assert.equal(replay.record.committedAtMs, 100);
+});
+
+test("the pre-submit app binding survives normalization and later recovery transitions", () => {
+  const first = ledger.commit(undefined, identity, 100, 42, { appBinding });
+  assert.deepEqual(first.record.appBinding, appBinding);
+
+  const submitted = ledger.transition(first.ledger, identity, "submitted", 150, {
+    userTurnId: "conversation-turn-1"
+  });
+  const recovered = ledger.inspect(submitted.ledger, identity);
+  assert.equal(recovered.outcome, "duplicate");
+  assert.deepEqual(recovered.record.appBinding, appBinding);
+});
+
+test("invalid app binding evidence is not persisted", () => {
+  const first = ledger.commit(undefined, identity, 100, 42, {
+    appBinding: { ...appBinding, selectionEvidenceSha256: "not-a-digest" }
+  });
+  assert.equal(first.record.appBinding, undefined);
 });
 
 test("reusing task and nonce with a different prompt fails as an identity conflict", () => {

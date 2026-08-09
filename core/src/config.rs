@@ -1,3 +1,4 @@
+#![cfg_attr(windows, allow(clippy::result_large_err))]
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use std::env;

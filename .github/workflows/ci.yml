@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows-production-parity:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust stable
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Rust format
+        run: cargo fmt --all -- --check
+      - name: Rust check
+        run: cargo check --workspace --all-targets
+      - name: Rust clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Gate tests
+        run: cargo test -p gate -- --test-threads=1
+      - name: Executor tests
+        run: cargo test -p executor -- --test-threads=1
+      - name: Core tests
+        run: cargo test -p webai-dispatch-core -- --test-threads=1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Runner dependencies
+        working-directory: runner
+        run: npm install --ignore-scripts
+      - name: Runner typecheck
+        working-directory: runner
+        run: npm run typecheck
+      - name: Runner and browser regression
+        working-directory: runner
+        run: npm test
+      - name: Public source audit
+        run: python scripts/audit_public.py
