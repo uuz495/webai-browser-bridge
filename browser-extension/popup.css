@@ -1,0 +1,59 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  min-width: 360px;
+}
+
+main {
+  padding: 16px;
+}
+
+h1 {
+  font-size: 16px;
+  margin: 0 0 8px;
+}
+
+p {
+  font-size: 13px;
+  line-height: 1.4;
+  margin: 0 0 12px;
+}
+
+button {
+  cursor: pointer;
+  font: inherit;
+  padding: 8px 12px;
+}
+
+label {
+  display: block;
+  font-size: 13px;
+  margin-top: 14px;
+}
+
+input[type="number"] {
+  font: inherit;
+  margin: 6px 6px 0 0;
+  padding: 7px;
+  width: 64px;
+}
+
+button + pre + button {
+  margin-top: 14px;
+}
+
+pre {
+  background: color-mix(in srgb, CanvasText 8%, Canvas);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  margin: 12px 0 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 10px;
+  white-space: pre-wrap;
+}

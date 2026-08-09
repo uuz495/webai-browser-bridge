@@ -1,3 +1,3 @@
-# Claude Integration
+# Claude integration
 
-A future thin integration that invokes the public `webai` CLI. No browser logic belongs here.
+`webai/SKILL.md` is intentionally thin. It delegates to the installed WebAI CLI and contains no Chrome implementation.

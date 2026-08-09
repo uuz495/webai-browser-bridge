@@ -1,86 +1,127 @@
 # WebAI Browser Bridge
 
-WebAI Browser Bridge is a local tool for letting CLI agents call an AI web interface through a user-controlled Chrome profile and receive the task-bound result back through a durable local protocol.
+WebAI Browser Bridge is the public, sanitized core of the production WebAI CLI: a durable local runtime that lets CLI agents use an authenticated AI web session as a tool while preserving task identity, browser recovery, model provenance, attachments, generated artifacts, and at-most-once submission semantics.
 
-The project is intentionally provider-adapter based. The first target surface is ChatGPT in Chrome, while the core task, claim, recovery, and result protocols are designed to remain independent of any particular page DOM.
+The public codebase intentionally keeps the production browser/debug paths. It is not a minimal browser macro. Provider DOM details remain replaceable, while task lifecycle and recovery are durable.
 
-## Status
+## What is included
 
-This repository is a clean public scaffold. Implementation follows [`plan.md`](plan.md), which is the authoritative development plan.
-
-Initial target:
+The public CLI surface is built around the same production components:
 
 ```text
 Codex / Claude / shell
         |
         v
-     webai CLI
+webai / webai-ask / webai-research / webai-inspect / webai-implement
         |
         v
- local task runtime
+credentialed local WebAI Core
+        |
+        +--> durable registry / retries / conversation identity / artifacts
         |
         v
- Native Messaging host
+TypeScript runner
         |
         v
- Chrome extension
+Chrome Native Messaging host <--> Manifest V3 browser worker
         |
         v
- AI web surface adapter
-        |
-        v
- task-bound answer
+ChatGPT surface
 ```
 
-The first usable milestone is deliberately narrow:
+The extraction retains, among other things:
+
+- strict Chat / Pro / Extra High routing and visible model-picker fallbacks;
+- Pro Activity provenance and explicit mismatch/unverified outcomes;
+- the mini-route circuit breaker and bounded Pro-to-XHigh fallback;
+- durable task IDs, nonces, prompt digests, worker claims, and submission ledgers;
+- commit-before-Send and no blind resend after an ambiguous submission;
+- MV3 suspension, tab loss, canonical conversation reopen, and submitted-task recovery;
+- root/follow-up tab affinity and task-bound user/assistant turn pairing;
+- attachments, carrier packing, upload safety checks, Projects, and connector activation;
+- generated Markdown/ZIP capture, authenticated download recovery, hashing, and artifact verification;
+- worker enrollment, profile affinity, project routing, account cooldown evidence, and bounded multi-tab concurrency;
+- read-only conversation inspection and the production browser regression suite.
+
+Private MCP adapters, private deployment state, private account defaults, production supervisor configuration, credentials, browser profiles, and operator-specific data are not part of this repository.
+
+## CLI
+
+Typical calls are:
 
 ```powershell
-webai ask "Explain this design"
-webai ask --model pro "Review this architecture for race conditions"
+webai ask "Explain this repository"
+webai ask "Review this design" --model pro
+webai ask "Think deeply about this" --model xhigh
+webai ask "Inspect these inputs" --attach evidence.json --attach notes.md
+webai ask "Work inside this ChatGPT Project" --project "My Project"
+webai ask "Use the selected Developer Mode App" --app "Example App"
+webai research "Synthesize the evidence" --github owner/repository
+webai inspect --url "https://chatgpt.com/c/<conversation-id>"
+webai implement --mode review --worktree . --task "Review this repository" --no-apply
 ```
 
-## Design priorities
+`--app NAME` is a generic typed Developer Mode App binding. It is not tied to a bundled private App. Required-App turns remain XHigh-only and require exact assistant-turn-bound selection evidence.
 
-- durable task identities and atomic worker claims;
-- at-most-once browser submission across extension or browser-worker restarts;
-- strict correlation between task, prompt, conversation, and returned answer;
-- no credential, cookie, or browser-profile export;
-- localhost/native-messaging boundaries by default;
-- provider-specific DOM logic isolated behind surface adapters;
-- thin integrations for Codex, Claude, and ordinary shell use.
+## Security and API credentials
 
-## Repository boundary
+The local HTTP API is credentialed even when bound to localhost. CLI helpers normally manage these credentials for the user; direct API clients must follow the same contract.
 
-This public project contains only generic tooling and documentation. It must not contain operator-specific MCP systems, production deployment records, browser profiles, credentials, personal paths, account routing, private research state, or machine-specific evidence.
+- task submission uses the daemon **service bearer**;
+- task-specific status/result operations use `X-WebAI-Task-Capability` returned for that task;
+- operator-only routes use the **operator bearer**;
+- relay/gateway code must strip client-supplied forwarding identity and use its own service credential. It never forwards the client `Authorization`, `X-Forwarded-*`, or equivalent identity headers as Core authority.
 
-See [`docs/PRIVACY_BOUNDARY.md`](docs/PRIVACY_BOUNDARY.md) and run:
+A direct submission therefore looks like this shape, with locally generated values rather than hard-coded secrets:
 
-```powershell
-python scripts/audit_public.py
+```bash
+curl -X POST http://127.0.0.1:8765/v1/tasks \
+  -H "Authorization: Bearer $WEBAI_SERVICE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"provider":"chatgpt","model":"chatgpt-thinking-max","prompt":"Explain this design","intent":"ask","one_shot":true}'
 ```
 
-before every public release.
+Subsequent task-bound reads use the returned capability, for example:
 
-## Planned layout
-
-```text
-core/                 task lifecycle and durable protocol
-cli/                  user-facing command line
-runner/               task construction and result correlation
-native-host/          Chrome Native Messaging host
-browser-extension/    browser worker and surface adapters
-protocol/             versioned task/claim/result contracts
-integrations/codex/   thin Codex integration
-integrations/claude/  thin Claude integration
-scripts/              setup, diagnostics, and release audit
+```bash
+curl http://127.0.0.1:8765/v1/tasks/$TASK_ID/result \
+  -H "X-WebAI-Task-Capability: $TASK_CAPABILITY"
 ```
 
-## Security model
+See `docs/ARCHITECTURE.md` and `SECURITY.md` for the trust boundaries.
 
-The default public design assumes the browser session belongs to the user running the local tool. The bridge should never need to read or export cookies, passwords, API keys, or unrelated browser data. Native and browser capabilities must be narrowly typed rather than accepting arbitrary JavaScript, arbitrary CDP commands, or arbitrary host commands from remote task payloads.
+## Browser reliability model
 
-See [`SECURITY.md`](SECURITY.md).
+The browser Send boundary is durable. Before an automatic trusted click, the extension commits a record bound to the logical task, nonce, and prompt SHA-256. Recovery distinguishes a claim from evidence of submission; a committed or submitted task is inspected/reopened rather than blindly sent again.
+
+The final result is bound to the original submitted user turn and its assistant response. Later manual or diagnostic turns may contribute provenance diagnostics but do not replace the already completed task answer.
+
+## Setup status
+
+The current parity branch is being prepared from production source. Windows remains the primary extension/Native Messaging target; the TypeScript runner also contains the production macOS browser backend and guarded Hammerspoon paste path used by regression tests.
+
+Use `config.example.toml` as the configuration reference. Public defaults enable upload secret detection and define no pre-authorized browser profile.
+
+## Development verification
+
+Core and browser tests are intentionally extensive:
+
+```bash
+cargo test --workspace --all-targets
+cd runner
+npm install --ignore-scripts
+npm run typecheck
+npm test
+```
+
+The browser suite exercises real failure history: model-menu drift, stale composer state, delayed upload readiness, MV3 detaches, tab loss, ambiguous sends, persistence drift, Activity UI changes, connector rendering changes, generated-file download variants, worker routing, and retry/idempotency boundaries.
+
+## Privacy boundary
+
+Before publication, source and release artifacts must be checked for personal paths, account/profile defaults, credentials, browser state, private deployment identifiers, and private MCP/control-plane material. Security-test fixtures containing deliberately fake token/key/cookie shapes are retained because they verify the scanners themselves.
+
+See `docs/PRIVACY_BOUNDARY.md`.
 
 ## License
 
-A source license has not been selected yet. Public visibility does not grant additional reuse rights until a license is added.
+The extracted Rust crates declare MIT in their package metadata. A repository-level license file should be finalized before a stable public release.

@@ -1,531 +1,387 @@
-# WebAI Browser Bridge Plan
+# WebAI Browser Bridge — Production Parity Plan
 
-## 1. Goal
+This file is the authoritative development line for the public repository.
 
-Build a local, durable bridge that lets a CLI agent submit a task to a user-controlled AI web session in Chrome and receive the correct task-bound answer back as if the web model were an ordinary local tool.
+The project is not a simplified reimplementation of the private production runtime. The public codebase is a **sanitized extraction of the production WebAI CLI/browser stack**. General reliability code, browser fallbacks, recovery logic, model routing, attachment handling, artifact verification, and regression tests are product functionality and are preserved by default.
 
-The bridge should make this possible:
+Only private control planes, private product identities, operator-specific deployment state, credentials, browser state, and personal data are excluded.
 
-```text
-caller -> local task runtime -> Chrome worker -> AI web UI -> verified result -> caller
-```
+## 1. Product goal
 
-The core product is not a browser macro. It is a reliable task transport with explicit identities, an at-most-once browser submission boundary, crash recovery, and provider-specific surface adapters.
-
-The initial public implementation targets one text-only root task at a time. More complex features are added only after the basic reliability contract is proven.
-
-## 2. Product boundary
-
-The public project owns:
-
-- a `webai` CLI;
-- a loopback local task service;
-- durable task, claim, progress, and result records;
-- a Chrome Native Messaging host;
-- a Manifest V3 Chrome extension;
-- a generic browser-worker pool;
-- a versioned surface-adapter interface;
-- an initial ChatGPT surface adapter;
-- task/prompt/conversation/result correlation;
-- optional thin integrations for Codex and Claude;
-- local diagnostics and release-safety checks.
-
-The public project does not contain:
-
-- private MCP servers or private local-control systems;
-- credentials, cookies, browser-profile data, or authentication exports;
-- production deployment topology or private tunnels;
-- operator-specific account/profile routing;
-- private research workflows or personal project state;
-- machine-specific paths, identifiers, logs, screenshots, or incident evidence.
-
-## 3. Governing principles
-
-### 3.1 Core protocol is stable; surfaces are replaceable
-
-Provider page DOM, model pickers, composer markup, and result rendering will change. Provider-specific code must live behind a narrow adapter boundary so that a page redesign does not require rewriting task lifecycle, claims, recovery, or CLI behavior.
-
-### 3.2 The browser session remains user-owned
-
-The bridge operates the browser profile selected by the user. It does not export the session. It must not require cookie extraction, password access, browser database access, or credential copying.
-
-### 3.3 At-most-once submission is a first-class invariant
-
-A browser task must never be blindly resent because the extension service worker, Native Messaging connection, local daemon, or browser process restarted around the Send boundary.
-
-Every root task has at least:
-
-```text
-task_id
-submission_nonce
-prompt_sha256
-```
-
-The durable submission ledger is authoritative. A task claim is not proof that Send occurred.
-
-### 3.4 Mechanical facts and model content remain separate
-
-The runtime records mechanical facts such as task identity, claim identity, prompt hash, tab identity, conversation URL, turn identifiers, submission state, timestamps, and returned text.
-
-It should not silently reinterpret an unrelated page response as the requested answer.
-
-### 3.5 Local by default
-
-The initial service binds to loopback. Browser/native communication uses Chrome Native Messaging. No public control port is required for the default local workflow.
-
-## 4. Architecture
+Expose the production WebAI browser workflow as a reusable local tool:
 
 ```text
 Codex / Claude / shell
-          |
-          | CLI or thin integration
-          v
-       webai CLI
-          |
-          v
-  Local Task Runtime
-          |
-          | creates durable pending task
-          v
-   Extension Bridge State
-          ^
-          | Native Messaging claim/progress/result
-          |
-    Chrome Extension
-          |
-          | chrome.debugger / typed surface operations
-          v
-      AI Web Surface
-          |
-          v
- verified conversation + answer
+        |
+        v
+webai CLI family
+        |
+        v
+credentialed local WebAI Core
+        |
+        v
+production TypeScript runner
+        |
+        v
+Native Messaging + MV3 browser worker
+        |
+        v
+user-controlled ChatGPT session
+        |
+        v
+verified task-bound answer + artifacts
 ```
 
-The local runtime never needs access to page cookies. The extension never needs a generic host command executor.
+The public project succeeds when an external user can install it on a clean Windows machine, enroll a Chrome profile they control, and use the same browser reliability mechanisms that protect production WebAI tasks.
 
-## 5. Repository architecture
+## 2. Non-negotiable parity rule
+
+A production behavior is included unless it is demonstrably private to an operator/control plane.
+
+Do **not** replace production behavior with a shorter happy-path implementation merely because the shorter code is easier to publish.
+
+In particular, retain the code and tests created from real failures involving:
+
+- ChatGPT DOM and model-menu drift;
+- delayed or partially mounted composer/model surfaces;
+- pointer events ignored by newly opened/focused tabs;
+- keyboard model-picker fallbacks;
+- Pro / Extra High power-tier changes;
+- strict Pro Activity provenance;
+- visible mini/model mismatch evidence;
+- account-level rate-limit dialogs and cooldowns;
+- stale connector/App drafts;
+- transient ChatGPT dialogs and UI interruptions;
+- upload readiness and attachment-count/size boundaries;
+- generated-file discovery and authenticated downloads;
+- MV3 service-worker suspension;
+- Native Messaging reconnects;
+- tab loss and browser restart;
+- ambiguous Send boundaries;
+- canonical conversation reopening;
+- follow-up affinity and serialization;
+- task-bound user/assistant turn persistence;
+- manual turns added after task completion;
+- retry/idempotency races and claim recovery.
+
+These are not implementation noise. They are the value of the project.
+
+## 3. Public product surface
+
+The public binary family is production-derived:
 
 ```text
-core/
-  task lifecycle
-  storage interfaces
-  result contract
-
-cli/
-  webai ask
-  webai doctor
-
-runner/
-  prompt preparation
-  task creation
-  worker selection
-  result correlation
-
-native-host/
-  Native Messaging framing
-  worker enrollment
-  atomic claim
-  progress/result acceptance
-
-browser-extension/
-  bridge/
-    native transport
-    worker pool
-    submission ledger
-  surfaces/
-    chatgpt/
-      detect
-      composer
-      model selection
-      submit
-      conversation/result
-  service-worker
-
-protocol/
-  task schema
-  claim schema
-  progress schema
-  result schema
-
-integrations/
-  codex/
-  claude/
-
-scripts/
-  install
-  uninstall
-  doctor
-  audit_public
+webai
+webai-ask
+webai-research
+webai-inspect
+webai-implement
+webai-apply
+webai-dispatch-core
+webai-native-host
+webai-gate
 ```
 
-## 6. Task protocol
+Primary examples:
 
-A pending browser task is a strictly typed record. V1 fields should include:
-
-```text
-schema_version
-task_id
-submission_nonce
-prompt
-prompt_sha256
-requested_model
-created_at
-timeout_seconds
-required_worker_id (optional)
+```powershell
+webai ask "Explain this repository"
+webai ask "Review this design" --model pro
+webai ask "Analyze this carefully" --model xhigh
+webai ask "Inspect these files" --attach evidence.json --attach notes.md
+webai ask "Work in this project" --project "My Project"
+webai ask "Use this Developer Mode App" --app "Example App"
+webai research "Synthesize the sources" --github owner/repository
+webai inspect --url "https://chatgpt.com/c/<conversation-id>"
+webai implement --mode review --worktree . --task "Review this repository" --no-apply
 ```
 
-Later versions may add attachments, project routing, follow-up conversation identity, requested Apps/connectors, and generated artifacts.
+The production `webai` facade defaults ordinary `ask` calls to Extra High unless the caller explicitly chooses Chat or Pro.
 
-Unknown protocol versions and malformed identities fail closed.
+## 4. Public/private boundary
 
-## 7. Atomic worker claim
+### Public
 
-Workers poll for eligible work through Native Messaging. A task moves atomically from pending to claimed. A separate claim receipt binds the task to the worker that won the claim.
+Keep the following production systems and their regression tests:
 
-Conceptually:
+- credentialed loopback Core task API;
+- durable session registry and lifecycle;
+- queue/concurrency and backlog pacing;
+- task capabilities and workflow leases used by public CLI operations;
+- ChatGPT provider orchestration and retry state machine;
+- TypeScript runner;
+- extension bridge durable queue/worker registry;
+- worker/profile affinity and project routing as generic data-driven mechanisms;
+- Native Messaging host;
+- Manifest V3 extension;
+- model picker policy;
+- mini-route circuit breaker;
+- UI-interruption handlers;
+- submission ledger;
+- prompt/conversation/turn binding;
+- attachments and canonical archives;
+- GitHub/Drive connector workflow used by `webai research`;
+- GitHub publication/handoff used by `webai implement`, with generic owner configuration;
+- artifact/result-object staging and verification;
+- download recovery;
+- read-only conversation inspection;
+- generic Developer Mode App binding;
+- public Codex/Claude thin integrations;
+- production browser regression suite.
 
-```text
-pending/<task>.json
-    |
-    | atomic rename
-    v
-claimed/<task>.json
+### Private / excluded
 
-claims/<task>.json
-  task_id
-  submission_nonce
-  worker_id
-  extension_version
-  claimed_at
-```
+Do not publish:
 
-Multiple workers must not execute the same root task.
+- any private MCP server or MCP-to-host execution bridge;
+- arbitrary LocalJob host execution control plane;
+- private GitHub command-bus dispatch runtime;
+- private Goal/Autopilot runtime or `webai goal`;
+- private Developer Mode App identities or special prompt prefixes;
+- operator account mappings or fixed Chrome profile defaults;
+- private runtime supervisor / scheduled-task configuration;
+- production tunnel configuration;
+- credentials, cookies, browser databases, profile directories, session exports;
+- private repository names or personal GitHub owner defaults;
+- personal filesystem paths, emails, account identifiers, logs, screenshots, or forensic evidence.
 
-A restarted Manifest V3 service worker may recover a still-live claim only when the durable claim belongs to the same enrolled worker. Claim recovery must still consult the submission ledger before deciding whether execution resumes pre-submit or read-only post-submit.
+## 5. Core trust model
 
-## 8. Browser worker
+Core binds to loopback by default, but localhost is not treated as authorization.
 
-The extension processes a task in bounded phases:
+Three credential classes remain distinct:
 
-```text
-claim
--> open/reuse owned tab
--> verify supported surface
--> verify logged-in composer state
--> select requested model
--> prepare composer
--> insert prompt
--> verify Send is available
--> commit durable submission identity
--> send
--> verify a new matching user turn
--> bind canonical conversation
--> wait for matching assistant answer
--> report typed completion
-```
+1. a daemon **service bearer** admits task submissions;
+2. a returned `X-WebAI-Task-Capability` authorizes task-specific reads/operations;
+3. an **operator bearer** protects operator-only routes.
 
-Each provider adapter exposes typed operations. The local task payload must not contain arbitrary JavaScript or arbitrary CDP commands.
+A relay may authenticate users separately, but it must strip caller-supplied `Authorization`, `Forwarded`, `X-Forwarded-*`, and equivalent identity headers before authenticating to Core with its own service credential.
 
-## 9. Durable submission ledger
+Private MCP/host-execution authorization is not part of the public source tree.
 
-The extension persists a ledger keyed by task identity. A minimum entry contains:
+## 6. Browser Send invariant
 
-```text
-task_id
-submission_nonce
-prompt_sha256
-state
-owned_tab_id
-conversation_url (when known)
-user_turn_id (when known)
-```
+The extension keeps the production at-most-once boundary.
 
-Required states should distinguish at least:
-
-```text
-planned
-submitted
-conversation_bound
-completed
-failed_pre_submit
-```
-
-The critical ordering is:
+Each logical task is correlated by durable identities including:
 
 ```text
-resolve final Send target
--> persist planned/commit state
--> immediately perform trusted Send action
--> inspect read-only page evidence
-```
-
-There must be no unrelated diagnostic side effect between the durable commit and the trusted Send action.
-
-## 10. Recovery rules
-
-### 10.1 Claimed but no submission record
-
-The task may continue along the original pre-submit path with the same identity.
-
-### 10.2 Durable submission record exists
-
-The task must not resend the prompt. It reopens or reuses the owned conversation and continues in read-only monitoring mode.
-
-### 10.3 Identity conflict
-
-If the same task/nonce is associated with a different prompt hash, fail closed.
-
-### 10.4 Ambiguous page state
-
-If the runtime cannot prove whether a committed prompt was accepted, it must report an ambiguous state rather than creating a replacement submission automatically.
-
-## 11. Prompt and result binding
-
-A successful result is accepted only when the runtime can correlate it with the submitted task.
-
-The system should verify, where available:
-
-```text
-task_id
-submission_nonce
-prompt hash
-owned tab identity
-canonical conversation identity
+task ID
+nonce
+prompt SHA-256
+worker/profile identity
+tab/conversation identity
 submitted user turn
 assistant turn
 ```
 
-A provider adapter may normalize UI decorations that do not change the user's submitted text, but normalization must be bounded and covered by tests.
+Immediately before trusted Send, the extension commits the durable submission ledger. A claim receipt is not evidence of Send.
 
-## 12. Surface adapter interface
+Recovery rules:
 
-The browser core should depend on an interface similar to:
+- no submission ledger entry: bounded pre-submit recovery may proceed;
+- committed/submitted entry: never blindly resend;
+- reopen/reuse the task-bound tab/conversation and inspect read-only evidence;
+- identity conflict: fail closed;
+- unresolved post-commit ambiguity: return a typed error, not a replacement submission.
 
-```text
-detectSurface(tab) -> capabilities
-prepare(tab, task) -> prepared state
-selectModel(tab, requestedModel) -> observed model
-insertPrompt(tab, prompt) -> composer evidence
-resolveSendTarget(tab) -> trusted target
-observeSubmission(tab, baseline, prompt) -> submission evidence
-bindConversation(tab, submission) -> conversation identity
-observeAnswer(tab, conversation, turn) -> answer state
+No diagnostic side effect may be inserted between the authoritative commit and the trusted Send action.
+
+## 7. Model routing and provenance
+
+Production model routing is retained.
+
+### Chat
+
+Use the visible fast/Chat/Instant surface when explicitly requested.
+
+### Extra High
+
+Use the production Thinking/Extra High selection policy, including current model-picker and power-tier variants.
+
+### Strict Pro
+
+A strict Pro task is not accepted merely because the account has a Pro subscription or a control contains the word `Pro`.
+
+The production path retains:
+
+- exact model-selection evidence;
+- completion-time model evidence;
+- Activity-panel provenance requirements;
+- minimum visible Activity duration where applicable;
+- explicit `verified`, `unverified`, and mismatch/fallback outcomes;
+- mini-route circuit state;
+- bounded controlled Extra High replacement when policy permits it.
+
+Missing evidence is not silently reclassified as success.
+
+## 8. Developer Mode Apps and connectors
+
+The public extraction keeps typed App routing but removes any private built-in App identity.
+
+`--app NAME`:
+
+- accepts a bounded non-control UTF-8 App name;
+- requires Extra High;
+- is carried as typed task data, not inferred from prompt text;
+- requires exact selected-App evidence bound to the assistant turn;
+- cannot be weakened by a literal `@name` in the prompt;
+- remains isolated from built-in connector prefixes until explicit multi-App routing is supported.
+
+GitHub and Google Drive connector activation remains supported by the production research path.
+
+## 9. Attachments, Projects, and artifacts
+
+Retain production attachment planning and validation:
+
+- direct-upload size ceilings;
+- physical attachment-count budgets;
+- carrier packing for multiple small files;
+- canonical Git snapshots;
+- upload readiness checks;
+- binary/UTF-8/structural archive guards;
+- configurable secret scanning;
+- user-selected ChatGPT Projects;
+- task-bound generated Markdown/ZIP capture;
+- authenticated download recovery;
+- filename/media type/size/SHA-256/assistant-turn binding.
+
+A text answer and an artifact are separate result axes. A missing optional artifact does not rewrite a valid bound answer into a different answer, and an artifact is never trusted without its own integrity evidence.
+
+## 10. Worker/profile/project routing
+
+Profile routing is public as a generic mechanism, not as an operator-specific profile list.
+
+A worker enrolls with:
+
+- worker identity;
+- Chrome profile directory name supplied by that installation;
+- extension version/capabilities;
+- heartbeat state.
+
+Root work may be assigned among eligible workers. Follow-ups inherit the parent worker/profile/tab/conversation binding.
+
+Project routing maps enrolled profiles to validated canonical ChatGPT Project URLs. Public defaults contain no private project or profile mapping.
+
+## 11. Concurrency
+
+Retain the production bounded worker pool.
+
+Independent root tasks may run in parallel up to the configured limit (production code supports 1–10 extension workers). Follow-ups sharing one conversation remain serialized around their parent affinity and Send boundary.
+
+A worker/account with explicit rate-limit evidence can be quarantined without destroying global queue progress.
+
+## 12. GitHub publication boundary
+
+`webai implement` retains production GitHub handoff protections without a private owner default.
+
+When an origin exists:
+
+- it must parse as an exact `github.com/owner/repository` transport;
+- authoritative `gh repo view` metadata must match that identity;
+- visibility must satisfy the private-publication contract;
+- URL rewrite/pushurl/hook tricks are neutralized;
+- the exact captured commit is pushed to an explicit branch ref;
+- the remote ref is verified at the same SHA before dispatch.
+
+When origin does not exist, repository creation is allowed only when `WEBAI_GITHUB_ORG` is explicitly configured with a valid GitHub owner.
+
+No operator/private owner is built into the public source.
+
+## 13. Installation architecture
+
+Windows is the primary public Native Messaging target.
+
+The public installer deploys:
+
+- the production Rust binary family;
+- the production TypeScript extension runner;
+- a credentialed local Core configuration on `127.0.0.1:8765`;
+- Native Messaging host `com.webai.dispatch`;
+- the stable unpacked extension ID derived from the public manifest key;
+- command shims that start Core on demand without a private production supervisor.
+
+Node.js 24+ is required for the first-party TypeScript runner. Source builds additionally require Rust/cargo.
+
+The installer does not create or copy a browser profile. The user loads the unpacked extension in a profile they own and enrolls that profile from the extension popup.
+
+## 14. Privacy and release audit
+
+Publication safety is enforced independently from code simplification.
+
+The release audit rejects:
+
+- known private source/deployment identifiers;
+- personal user-directory paths;
+- high-confidence live credential formats;
+- non-example email addresses;
+- browser state databases/files;
+- private App/profile/account defaults.
+
+Security tests deliberately contain synthetic bearer/key/cookie/PEM shapes. These fixtures stay in the repository because they verify scanners/redaction; the audit exempts only narrowly named test files.
+
+A passing heuristic audit is necessary but not sufficient. Release review also inspects the staged file list and binary strings.
+
+## 15. Verification gates
+
+A parity change is not releasable until these pass:
+
+```bash
+cargo check --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
+
+cd runner
+npm run typecheck
+npm test
+
+python scripts/audit_public.py
 ```
 
-Provider adapters may use CDP internally, but raw CDP access does not cross the task protocol boundary.
+The runner/browser suite is especially important: it contains hundreds of regression tests derived from production failures. Deleting a regression test to simplify publication requires a concrete proof that the behavior is private-only rather than browser reliability.
 
-## 13. Initial ChatGPT adapter
+## 16. Current parity status
 
-V0.1 supports:
+The sanitized extraction currently contains production `core`, `gate`, `executor`, `runner`, Native Messaging implementation, and browser extension.
 
-- an already authenticated Chrome session;
-- a new root conversation;
-- plain text prompts;
-- requested XHigh or Pro route when visibly selectable;
-- task-bound answer collection;
-- recovery after extension service-worker restart.
+Verified on the Mac parity workspace during extraction:
 
-V0.1 does not require:
+- Rust workspace check passes;
+- Clippy with `-D warnings` passes after private control-plane removal;
+- Core all-target tests pass, including credential and docs contracts;
+- production runner/browser suite passes 377/377 after generic App/profile fixtures;
+- public privacy audit passes;
+- private LocalJob, command-bus GitHub dispatch, Goal, MCP host-exec authorization, private App identity, private profile defaults, private GitHub owner defaults, and personal paths are absent from the public source graph.
 
-- attachment upload;
-- Projects;
-- Apps/connectors;
-- artifact downloads;
-- multi-profile routing;
-- parallel tabs;
-- follow-up conversations.
+## 17. Final Windows parity gate
 
-These are staged after the base invariant passes.
+Before replacing the existing public alpha, overlay the **current Windows production browser files**, including any uncommitted production debug fixes, onto the sanitized extraction.
 
-## 14. CLI contract
-
-Minimum commands:
+At minimum compare/overlay the current production versions of:
 
 ```text
-webai ask "<prompt>"
-webai ask --model pro "<prompt>"
-webai doctor
+browser-extension/model-picker-policy.js
+browser-extension/service-worker.js
+browser-extension/service-worker-expression.test.mjs
 ```
 
-`webai ask` waits for the terminal task state and prints only the requested answer by default. A machine-readable mode may expose task identity and structured diagnostics.
+Then reapply only the sanitization deltas required for generic App/profile/private-boundary behavior. Do not overwrite current production fixes with the older remote branch.
 
-The CLI should start a missing local service automatically when safe to do so, without requiring the user to know internal ports or executable paths.
+After the overlay:
 
-## 15. Codex and Claude integrations
+1. rerun all Rust and Node/browser tests on Windows;
+2. build release binaries;
+3. run source privacy audit;
+4. scan release-binary strings for private identifiers/paths;
+5. install with the public installer;
+6. verify Native Messaging and fixed extension ID;
+7. enroll a user-controlled Chrome profile;
+8. run live `webai ask` Chat/Pro/XHigh checks;
+9. exercise attachment, Project, follow-up, and generated-artifact paths where available;
+10. publish only after the remote branch/tag SHA and release asset hashes are verified.
 
-Integrations are thin adapters, not alternate implementations.
+## 18. Release policy
 
-```text
-Codex skill  ----\
-                  -> webai CLI -> same core protocol
-Claude skill ----/
-```
+The earlier minimal alpha is a prototype and must not be treated as the parity baseline.
 
-They translate user intent into CLI arguments and return the result. They do not contain browser selectors, task lifecycle logic, or credentials.
-
-## 16. Privacy and public-source boundary
-
-Every public release is generated from or audited as a clean source tree.
-
-Forbidden repository content includes:
-
-- real credentials or credential-shaped secrets;
-- cookies or browser databases;
-- real browser profile data;
-- personal names, personal email addresses, or private account identifiers not intentionally used as public project identity;
-- operator home-directory paths or private workspace paths;
-- private hostnames, tunnel URLs, private IPs, or deployment endpoints;
-- production logs, screenshots, conversation transcripts, or incident evidence;
-- private MCP configuration or private autonomous-workflow state.
-
-Tests and examples use synthetic identities and relative paths.
-
-The release audit must run before push/release and fail closed on suspicious findings.
-
-## 17. Security boundaries
-
-The public bridge should explicitly refuse architecture that turns it into an unrestricted remote execution channel.
-
-V1 must not accept from a browser task:
-
-- arbitrary JavaScript source to evaluate;
-- arbitrary CDP method names and parameters;
-- arbitrary host commands;
-- arbitrary filesystem paths outside bridge-owned state;
-- credential export instructions.
-
-Native Host requests are versioned, correlated, bounded in size, and limited to known request types.
-
-## 18. Storage
-
-Use a configurable local state directory rather than hard-coded machine paths.
-
-Conceptual layout:
-
-```text
-state/
-  pending/
-  claimed/
-  claims/
-  progress/
-  completed/
-  workers/
-  diagnostics/
-```
-
-State files contain protocol records, not cookies or browser login data.
-
-V0.1 may use filesystem-backed durable state. A database may be introduced later only when it solves a demonstrated scaling or consistency problem.
-
-## 19. Testing strategy
-
-Tests must cover protocol behavior independently from the live provider surface.
-
-Required groups:
-
-1. task schema and identity validation;
-2. atomic claim under concurrent workers;
-3. duplicate task rejection;
-4. task/nonce/prompt-hash conflict rejection;
-5. service-worker restart before Send;
-6. service-worker restart after durable commit;
-7. recovery never resends a committed prompt;
-8. result correlation rejects unrelated conversations;
-9. bounded text normalization;
-10. Native Messaging request framing and size limits;
-11. provider adapter contract tests against static fixtures;
-12. release privacy audit.
-
-Live end-to-end tests are a separate opt-in suite and must never require committed credentials.
-
-## 20. Implementation phases
-
-### Phase 0 — Clean protocol spike
-
-- define task, claim, progress, result, and ledger contracts;
-- implement filesystem-backed task state;
-- implement a mock browser worker;
-- prove concurrent atomic claim;
-- prove pre-submit and post-submit recovery behavior;
-- add privacy audit to CI.
-
-Exit criterion: mock workers cannot duplicate a task or resend a committed submission.
-
-### Phase 1 — Native Messaging and extension skeleton
-
-- implement Native Messaging host framing;
-- implement worker enrollment and polling;
-- implement extension worker pool with concurrency fixed to one;
-- implement durable submission ledger;
-- expose `webai doctor` diagnostics.
-
-Exit criterion: a synthetic task completes end-to-end through Chrome extension/native transport without touching a real provider.
-
-### Phase 2 — Minimal ChatGPT surface
-
-- detect a supported authenticated ChatGPT tab/session;
-- open a root conversation;
-- locate and prepare the visible composer;
-- select XHigh/Pro where requested and verifiable;
-- insert text and execute the durable Send boundary;
-- correlate submitted user turn and assistant answer;
-- recover after service-worker restart without duplicate submission.
-
-Exit criterion: `webai ask` reliably returns one real task-bound text answer.
-
-### Phase 3 — CLI and agent integrations
-
-- stabilize `webai ask` output and error contract;
-- add installer/uninstaller/doctor;
-- add Codex integration;
-- add Claude integration;
-- add packaging for Windows first, then macOS/Linux where Native Messaging behavior is supported.
-
-Exit criterion: a fresh developer machine can install the tool, enroll the extension, and invoke it from shell or an agent integration without editing source.
-
-### Phase 4 — Advanced browser features
-
-Add only after the root-task invariant is stable:
-
-- attachments;
-- Projects;
-- same-conversation follow-ups;
-- bounded parallel root tabs;
-- generated artifact downloads;
-- optional Apps/connectors;
-- additional provider surface adapters.
-
-Each feature must preserve the same task identity, submission, and recovery rules.
-
-## 21. V0.1 acceptance demonstration
-
-The first public usable release must demonstrate all of the following:
-
-1. install the local runtime and Native Host on a clean machine;
-2. load/enroll the Chrome extension without embedding a user-specific extension ID in source;
-3. pass `webai doctor`;
-4. submit a text root task from CLI;
-5. visibly select the requested supported model;
-6. receive the matching answer back at CLI;
-7. kill/restart the extension service worker before Send and complete once;
-8. kill/restart it immediately after the durable Send boundary and prove no duplicate prompt is sent;
-9. reject a mismatched task/nonce/prompt identity;
-10. run the public privacy audit with zero findings;
-11. contain no credentials, cookies, browser profile exports, private paths, or production evidence in the release tree or Git history.
-
-## 22. Explicit V0.1 non-goals
-
-Do not include in the first public implementation:
-
-- private MCP systems;
-- autonomous project execution;
-- arbitrary local command execution from browser tasks;
-- browser credential extraction;
-- anti-bot or CAPTCHA bypass;
-- rate-limit bypass or account farming;
-- production deployment automation;
-- remote multi-machine scheduling;
-- a second autonomous planning agent;
-- provider-independent generic browser scripting supplied by task payloads.
-
-The initial project succeeds when the simple browser-backed model invocation is reliable, auditable, private by default, and easy for another CLI agent to call.
+The next release is cut from the sanitized production extraction after the Windows parity gate. Future production browser fixes should be upstreamed to this public core when they are generic, so private WebAI becomes "public core + private extensions" rather than a permanently divergent implementation.

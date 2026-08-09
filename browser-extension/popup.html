@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>WebAI tab bridge</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <main>
+      <h1>WebAI tab bridge</h1>
+      <p>Checks are read-only. The test below submits only after an explicit click.</p>
+      <h2>Chrome worker identity</h2>
+      <p>Enroll only from the authenticated Chrome profile that WebAI is allowed to use.</p>
+      <label for="profile-directory">Chrome profile directory</label>
+      <input id="profile-directory" type="text" value="" placeholder="Profile 1" autocomplete="off">
+      <button id="enroll-worker" type="button">Enroll this Chrome profile</button>
+      <pre id="worker-result" aria-live="polite">Checking…</pre>
+      <button id="run" type="button">Run check</button>
+      <pre id="result" aria-live="polite">Not run.</pre>
+      <button id="ping" type="button">Ping native host</button>
+      <pre id="bridge-result" aria-live="polite">Not run.</pre>
+      <button id="health" type="button">Check daemon health</button>
+      <pre id="health-result" aria-live="polite">Not run.</pre>
+      <button id="ask-math" type="button">Ask authorized Pro math test</button>
+      <pre id="ask-result" aria-live="polite">Not run.</pre>
+      <button id="enable-bridge" type="button">Enable automatic task bridge</button>
+      <button id="disable-bridge" type="button">Disable automatic task bridge</button>
+      <label for="bridge-concurrency">Parallel tab workers</label>
+      <input id="bridge-concurrency" type="number" min="1" max="10" value="10">
+      <button id="set-bridge-concurrency" type="button">Set worker count</button>
+      <pre id="auto-bridge-result" aria-live="polite">Checking…</pre>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

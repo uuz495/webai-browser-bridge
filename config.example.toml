@@ -1,0 +1,100 @@
+[server]
+host = "127.0.0.1"
+port = 8765
+# Optional explicit override. The default is derived from the complete provider retry lifecycle,
+# queue pacing, follow-up grace, and cleanup margin.
+# task_capability_ttl_seconds = 40500
+
+[storage]
+db_path = "~/.webai-dispatch/webai-dispatch.sqlite3"
+runtime_dir = "~/.webai-dispatch/runs"
+archive_dir = "~/.webai-dispatch/archive"
+downloads_dir = "~/Downloads"
+
+[limits]
+active_web = 10
+active_nvidia = 8
+
+[queue]
+# Applied only while another web question is queued or active. A lone question starts immediately.
+backlog_spacing_seconds = 300
+
+[workflow]
+# Workflow enforcement applies only to implement tasks. With auto_manage enabled,
+# callers do not need to create workflows or mint leases themselves.
+enforce = false
+auto_manage = true
+
+[runner]
+# ChatGPT engine: "rust_ts" (default, the first-party TypeScript CDP runner) or
+# "python" (the legacy checkpoint_chatgpt.py runner, kept as a reversible fallback).
+# Flipped to rust_ts on 2026-06-19 after a live A/B confirmed the TS runner drives a
+# real ChatGPT Pro session end-to-end (Activity provenance + nonce-safe tab close).
+# To roll back, set chatgpt_engine = "python".
+chatgpt_engine = "rust_ts"
+# Gemini engine stays "python" until its TS path is live-validated.
+gemini_engine = "python"
+# node_path = "node"
+# ts_runner_script = "~/.webai-dispatch/bin/runner/src/cli.ts"
+# gate_bin = "~/.webai-dispatch/bin/webai-gate"
+
+[retention]
+finished_keep = 50
+finished_ttl_hours = 48
+error_ttl_hours = 168
+sweep_interval_seconds = 300
+recovery_stale_minutes = 30
+# Core metadata audit log: rotate atomically before the next record would exceed 20 MiB and retain
+# five immutable archives in addition to the live owner-only file.
+audit_log_max_bytes = 20971520
+audit_log_keep_files = 5
+
+
+
+
+[providers]
+# Separate hot-swappable model file. Editing this file takes effect at runtime
+# on the next NVIDIA request or after POST /v1/reload; no Rust rebuild needed.
+nvidia_models_path = "~/.webai-dispatch/nvidia-models.toml"
+
+# NVIDIA Build credentials are read from this dispatcher-owned env file, not
+# from any sibling repository. The file may contain NVAPI_KEYS=key1,key2 or
+# NVAPI_KEY_FILE=/path/to/keys.txt. An explicit nvidia_key_file also works.
+nvidia_env_path = "~/.webai-dispatch/nvidia.env"
+# nvidia_key_file = "~/.webai-dispatch/nvidia-keys.txt"
+nvidia_per_key_rpm = 40
+nvidia_max_concurrency = 8
+nvidia_retry_max_seconds = 120
+nvidia_request_timeout_seconds = 600
+
+# Optional read-only agent tool jail. Empty disables tool use and performs a
+# single direct completion. Roots should be directories; tool requests are
+# canonicalized and rejected if they resolve outside these roots.
+agent_roots = []
+agent_max_tool_iterations = 8
+
+chatgpt_runner_path = "~/.webai-dispatch/bin/checkpoint_chatgpt.py"
+gemini_script_path = "~/.webai-dispatch/bin/gemini_web.py"
+
+# Ordered browser backends are assembled from these ports. The primary listener is identified at
+# runtime as Atlas, Comet, Google Chrome/Chrome for Testing, or Chromium and routed through one
+# shared backend contract. The local-machine default remains the visible daily-profile Atlas
+# instance installed by scripts/install-atlas-cdp-launch-agent.sh.
+browser_cdp_port = 9222
+# Legacy Comet is the configured fallback backend when the primary is unavailable or an eligible
+# pre-submit browser failure requires a backend switch.
+browser_fallback_cdp_port = 9223
+browser_fallback_start_script = "~/.webai-dispatch/bin/start-comet-debug.sh"
+
+# ChatGPT runner orchestration. The dispatcher writes each task prompt to
+# <runtime_dir>/<task_id>/brief.md and launches the runner with --background.
+chatgpt_poll_seconds = 5
+chatgpt_max_wait_minutes = 155
+chatgpt_runner_think_stall_seconds = 4500
+chatgpt_runner_timeout_minutes = 150
+chatgpt_runner_max_model_retries = 3
+chatgpt_retry_min_seconds = 600
+
+# Secret/key blocking is globally disabled. Path, symlink, archive-integrity, binary, and size
+# checks remain enabled. The legacy profile list below is retained for configuration compatibility.
+upload_secret_detection_enabled = true

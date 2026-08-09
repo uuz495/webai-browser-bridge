@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "states": [
+    "queued",
+    "running",
+    "deferred",
+    "cancelling",
+    "cancelled",
+    "done",
+    "error",
+    "confirmed",
+    "reaped"
+  ],
+  "responses": {
+    "submit": {
+      "task_id": "task-contract",
+      "client_turn_id": "turn-contract",
+      "request_sha256": "sha256-contract",
+      "provider": "chatgpt",
+      "model": "chatgpt-pro",
+      "status": "queued",
+      "queued_at": "2026-07-10T00:00:00Z",
+      "capability": "cap-contract"
+    },
+    "status": {
+      "task_id": "task-contract",
+      "state": "deferred",
+      "terminal": false
+    },
+    "result": {
+      "task_id": "task-contract",
+      "status": "cancelled",
+      "provider": "chatgpt",
+      "model_alias": "chatgpt-pro",
+      "result_role": "final",
+      "outcome": "cancelled",
+      "model_id": null,
+      "result_text": null,
+      "error_kind": "cancelled",
+      "error_message": "cancel completed",
+      "out_dir": "/tmp/task-contract",
+      "objects": [],
+      "app_binding": null,
+      "conversation_handle": null,
+      "model_binding": null
+    },
+    "cancel": {
+      "task_id": "task-contract",
+      "state": "cancelling",
+      "terminal": false
+    },
+    "confirm_done": {
+      "task_id": "task-contract",
+      "state": "reaped",
+      "reaped": true
+    },
+    "keep_open": {
+      "task_id": "task-contract",
+      "tab_deadline": "2026-07-10T03:00:00Z"
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "default_profile": "chatgpt-pro",
+  "profiles": {
+    "chatgpt-pro": {
+      "model_label_pattern": "(?:\\b(?:chatgpt[\\s/-]*)?(?:gpt[-\\s]?)?\\d+(?:[.·]\\d+)*\\s*pro\\b|\\bchatgpt[\\s/-]*pro\\b|^(?:(?:extended|standard)\\s+)?pro(?:\\s+(?:extended|standard))?$)",
+      "tier_label_pattern": "^(?:(?:chatgpt[\\s/-]*)?(?:gpt[-\\s]?)?\\d+(?:[.·]\\d+)*\\s*)?pro$",
+      "effort_preference": [
+        { "name": "extended", "label_pattern": "\\bextended\\b" },
+        { "name": "standard", "label_pattern": "\\bstandard\\b" }
+      ],
+      "allow_tier_without_effort": true
+    },
+    "chatgpt-thinking-max": {
+      "model_label_pattern": "(?:\\b(?:chatgpt[\\s/-]*)?(?:gpt[-\\s]?)?\\d+(?:[.·]\\d+)*\\s*thinking\\b|\\bthinking(?:\\s+\\d+(?:[.·]\\d+)*)?\\b)",
+      "tier_label_pattern": "^(?:(?:chatgpt[\\s/-]*)?(?:gpt[-\\s]?)?\\d+(?:[.·]\\d+)*\\s*)?thinking$",
+      "effort_preference": [
+        { "name": "xhigh", "label_pattern": "\\b(?:xhigh|x-high|extra high)\\b" },
+        { "name": "heavy", "label_pattern": "\\bheavy\\b" },
+        { "name": "extended", "label_pattern": "\\bextended\\b" },
+        { "name": "standard", "label_pattern": "\\bstandard\\b" }
+      ],
+      "allow_tier_without_effort": true
+    }
+  }
+}

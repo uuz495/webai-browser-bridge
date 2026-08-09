@@ -1,3 +1,3 @@
-# Codex Integration
+# Codex integration
 
-A future thin integration that invokes the public `webai` CLI. No browser logic belongs here.
+`webai-cli/SKILL.md` is a thin integration. Browser behavior remains in the public WebAI runtime; the skill should only translate user intent into `webai` commands.

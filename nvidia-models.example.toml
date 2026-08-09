@@ -1,0 +1,21 @@
+# Hot-swappable NVIDIA Build model registry for webai-dispatch.
+# Keep this separate from config.toml so model aliases, direct endpoints, and
+# reasoning/thinking knobs can change without rebuilding or restarting the core.
+
+[[models]]
+alias = "kimi"
+model_id = "moonshotai/kimi-k2.6"
+base_url = "https://integrate.api.nvidia.com/v1"
+max_tokens = 4096
+default = true
+thinking_param = "thinking"
+thinking = true
+emit_thinking = false
+# Optional request-level sampling controls forwarded to NVIDIA Build.
+# temperature = 1.0
+# top_p = 1.0
+
+# Extra upstream body fields. They are flattened into the OpenAI-compatible
+# Chat Completions request body by the direct NVIDIA transport.
+[models.extra_body]
+# reasoning_effort = "max"

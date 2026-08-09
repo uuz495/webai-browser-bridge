@@ -1,0 +1,56 @@
+[package]
+name = "executor"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "executor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "webai-apply"
+path = "src/bin/webai-apply.rs"
+
+[[bin]]
+name = "webai-implement"
+path = "src/bin/webai-implement.rs"
+
+[[bin]]
+name = "webai-ask"
+path = "src/bin/webai-ask.rs"
+
+[[bin]]
+name = "webai-research"
+path = "src/bin/webai-research.rs"
+
+[[bin]]
+name = "webai-inspect"
+path = "src/bin/webai-inspect.rs"
+
+[[bin]]
+name = "webai-native-host"
+path = "src/bin/webai-native-host.rs"
+
+[[bin]]
+name = "webai"
+path = "src/bin/webai.rs"
+
+
+[dependencies]
+gate = { path = "../gate" }
+regex = "1"
+sha2 = "0.10"
+thiserror = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = "2"
+hex = "0.4"
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+toml = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+arboard = "3"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse"] }

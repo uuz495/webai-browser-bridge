@@ -1,0 +1,25 @@
+{
+  "name": "webai-dispatch-runner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "webai-chatgpt-runner": "./src/cli.ts",
+    "webai-wait-terminal": "./src/wait-terminal.ts"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.ts ../browser-extension/*.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "smoke": "node --experimental-strip-types src/smoke.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "playwright": "^1.56.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.0",
+    "typescript": "^5.9.3"
+  }
+}
