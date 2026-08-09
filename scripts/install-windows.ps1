@@ -1,5 +1,7 @@
 param(
     [switch]$BuildRelease,
+    [switch]$SkipNativeRegistration,
+    [switch]$SkipPathUpdate,
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA "WebAIBrowserBridge"),
     [string]$StateRoot = (Join-Path $HOME ".webai-dispatch")
 )
@@ -71,10 +73,19 @@ $dbPath = ToToml (Join-Path $StateRoot "webai-dispatch.sqlite3")
 $runsPath = ToToml (Join-Path $StateRoot "runs")
 $archivePath = ToToml (Join-Path $StateRoot "archive")
 $downloadsPath = ToToml (Join-Path $StateRoot "downloads")
+$authTokenPath = ToToml (Join-Path $StateRoot "auth-token")
+$operatorTokenPath = ToToml (Join-Path $StateRoot "operator-token")
+$serviceTokenPath = ToToml (Join-Path $StateRoot "service-token")
+$signingKeyPath = ToToml (Join-Path $StateRoot "lease-signing-key")
+$workflowPath = ToToml (Join-Path $StateRoot "workflows")
 $config = @"
 [server]
 host = "127.0.0.1"
 port = 8765
+auth_token_file = "$authTokenPath"
+operator_token_file = "$operatorTokenPath"
+service_token_file = "$serviceTokenPath"
+signing_key_file = "$signingKeyPath"
 
 [storage]
 db_path = "$dbPath"
@@ -92,6 +103,7 @@ backlog_spacing_seconds = 0
 [workflow]
 enforce = false
 auto_manage = true
+dir = "$workflowPath"
 
 [runner]
 chatgpt_engine = "rust_ts"
@@ -133,11 +145,16 @@ $manifest = [ordered]@{
     allowed_origins = @("chrome-extension://$ExtensionId/")
 }
 [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
-$reg = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$NativeHostName"
-New-Item -Path $reg -Force | Out-Null
-Set-Item -Path $reg -Value $manifestPath
+if (-not $SkipNativeRegistration) {
+    $reg = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$NativeHostName"
+    New-Item -Path $reg -Force | Out-Null
+    Set-Item -Path $reg -Value $manifestPath
+}
 
 # Generic command shims. They start the local Core on demand and never use a private supervisor.
+$stateLiteral = $StateRoot.Replace("'", "''")
+$configLiteral = $ConfigPath.Replace("'", "''")
+$bridgeLiteral = $BridgeDir.Replace("'", "''")
 $helper = @'
 param(
   [Parameter(Mandatory=$true,Position=0)][string]$Command,
@@ -145,6 +162,8 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$env:WEBAI_DISPATCH_CONFIG = '__CONFIG_PATH__'
+$env:WEBAI_EXTENSION_BRIDGE_DIR = '__BRIDGE_PATH__'
 $core = Join-Path $root "webai-dispatch-core.exe"
 $exe = Join-Path $root ($Command + ".exe")
 if (-not (Test-Path $exe)) { throw "WebAI command is not installed: $Command" }
@@ -161,17 +180,20 @@ if ($Command -ne "webai-inspect" -and -not (Healthy)) {
 & $exe @RemainingArgs
 exit $LASTEXITCODE
 '@
+$helper = $helper.Replace('__CONFIG_PATH__', $configLiteral).Replace('__BRIDGE_PATH__', $bridgeLiteral)
 [System.IO.File]::WriteAllText((Join-Path $BinDir "webai-command.ps1"), $helper, (New-Object System.Text.UTF8Encoding($true)))
 foreach ($command in @("webai","webai-ask","webai-research","webai-implement","webai-inspect")) {
     $shim = "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0webai-command.ps1`" $command %*`r`nexit /b %ERRORLEVEL%`r`n"
     [System.IO.File]::WriteAllText((Join-Path $BinDir "$command.cmd"), $shim, [System.Text.Encoding]::ASCII)
 }
-Add-UserPath $BinDir
+if (-not $SkipPathUpdate) { Add-UserPath $BinDir }
 
 Write-Host "Installed WebAI production-parity CLI."
 Write-Host "CLI: $BinDir\webai.cmd"
 Write-Host "Config: $ConfigPath"
 Write-Host "Extension: $(Join-Path $Repo 'browser-extension')"
 Write-Host "Extension ID: $ExtensionId"
+if ($SkipNativeRegistration) { Write-Host "Native Messaging registration was skipped by request." }
+if ($SkipPathUpdate) { Write-Host "User PATH modification was skipped by request." }
 Write-Host "Next: chrome://extensions -> Developer mode -> Load unpacked -> browser-extension"
 Write-Host "Then open the extension popup, enroll this Chrome profile, enable the automatic bridge, and run scripts\doctor-windows.ps1."
